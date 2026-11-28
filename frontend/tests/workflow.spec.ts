@@ -282,14 +282,17 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
 
   const chart = card("Заполненность и посещаемость");
   const picker = card("Выберите мероприятие");
+  const pickerSearch = picker.getByRole("searchbox", { name: "Поиск мероприятия" });
   const chartChoice = picker.getByRole("button", {
     name: `Показать на графике: ${createdEvent.title}`,
     exact: true,
   });
+  await pickerSearch.fill(createdEvent.title);
   await chartChoice.click();
   await expect(chartChoice).toHaveAttribute("aria-pressed", "true");
   await expect(chart.getByRole("link", { name: createdEvent.title, exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/analytics$/);
+  await pickerSearch.fill(event.title);
   await picker.getByRole("link", { name: event.title, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/events/${event.id}$`));
   await expect(page.getByRole("heading", { name: event.title, exact: true })).toBeVisible();
