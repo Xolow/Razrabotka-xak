@@ -22,30 +22,24 @@ export default function EventPage({
   const [offset, O] = useState(0),
     [q, Q] = useState(""),
     [student, S] = useState(""),
-    [error, E] = useState("");
+    [error, E] = useState(""),
+    [busy, B] = useState(false);
   const event = useLoad(() => events.get(id), [id]),
     participants = useLoad(() => events.participants(id, offset), [id, offset]),
-    people = useLoad(() => students.list(q), [q]),
-    labels = useLoad(
-      async () =>
-        Object.fromEntries(
-          await Promise.all(
-            (participants.data?.items || []).map(async (r) => [
-              r.student_id,
-              (await students.get(r.student_id)).full_name,
-            ]),
-          ),
-        ),
-      [participants.data],
-    );
+    people = useLoad(() => students.list(q), [q]);
+
   async function perform(fn: () => Promise<unknown>) {
+    if (busy) return;
     E("");
+    B(true);
     try {
       await fn();
       event.reload();
       participants.reload();
     } catch (e) {
       E(message(e));
+    } finally {
+      B(false);
     }
   }
   return (
@@ -54,6 +48,7 @@ export default function EventPage({
         {event.data && (
           <>
             <h1>{event.data.title}</h1>
+            <p>Идентификатор: {event.data.external_id || event.data.id}</p>
             <p>
               {event.data.event_datetime} · {event.data.location}
             </p>
@@ -90,7 +85,7 @@ export default function EventPage({
           onChange={S}
         />
         <button
-          disabled={!student}
+          disabled={!student || busy}
           onClick={() => perform(() => regs.create(student, id))}
         >
           Зарегистрировать
@@ -102,17 +97,19 @@ export default function EventPage({
         <Table
           headers={["Студент", "Статус", "Действия"]}
           rows={(participants.data?.items || []).map((r) => [
-            labels.data?.[r.student_id] || r.student_id,
+            r.student
+              ? `${r.student.full_name} (${r.student.external_id || "идентификатор отсутствует"})`
+              : "Студент недоступен",
             registrationStatus(r.status),
             <>
               <button
-                disabled={r.status !== "REGISTERED"}
+                disabled={busy || r.status !== "REGISTERED"}
                 onClick={() => perform(() => regs.action(r.id, "cancel"))}
               >
                 Отменить регистрацию
               </button>
               <button
-                disabled={r.status !== "REGISTERED"}
+                disabled={busy || r.status !== "REGISTERED"}
                 onClick={() => perform(() => regs.action(r.id, "attend"))}
               >
                 Отметить посещение

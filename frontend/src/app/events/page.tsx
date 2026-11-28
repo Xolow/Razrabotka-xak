@@ -20,11 +20,12 @@ function localDate(value: string) {
 }
 function formatTime(value: string) {
   const digits = value.replace(/\D/g, "").slice(0, 4);
-  return digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits;
+  return digits.length > 2
+    ? `${digits.slice(0, 2)}:${digits.slice(2)}`
+    : digits;
 }
 
 const empty = {
-  external_id: "",
   title: "",
   event_date: "",
   event_time: "",
@@ -37,13 +38,13 @@ export default function Events() {
     [offset, O] = useState(0),
     [editing, S] = useState<string | undefined>(),
     [form, F] = useState(empty),
-    [error, E] = useState("");
+    [error, E] = useState(""),
+    [busy, B] = useState(false);
   const data = useLoad(() => api.list(q, offset), [q, offset]);
   function edit(s: Event) {
     const [date, time] = localDate(s.event_datetime).split("T");
     S(s.id);
     F({
-      external_id: s.external_id || "",
       title: s.title,
       event_date: date,
       event_time: time,
@@ -54,22 +55,38 @@ export default function Events() {
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (busy) return;
     E("");
+    if (
+      !form.title.trim() ||
+      !form.location.trim() ||
+      !form.organizer.trim() ||
+      !form.event_date ||
+      !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(form.event_time) ||
+      !Number.isInteger(form.capacity) ||
+      form.capacity < 1
+    ) {
+      E("Заполните обязательные поля корректно.");
+      return;
+    }
+    B(true);
     try {
-      const { external_id, event_date, event_time, ...fields } = form;
+      const { event_date, event_time, ...fields } = form;
       const payload = {
         ...fields,
+        title: fields.title.trim(),
+        location: fields.location.trim(),
+        organizer: fields.organizer.trim(),
         event_datetime: new Date(`${event_date}T${event_time}`).toISOString(),
       };
-      await api.save(
-        editing ? payload : { ...payload, external_id: external_id || null },
-        editing,
-      );
+      await api.save(payload, editing);
       S(undefined);
       F(empty);
       data.reload();
     } catch (e) {
       E(message(e));
+    } finally {
+      B(false);
     }
   }
   return (
@@ -88,6 +105,7 @@ export default function Events() {
       <State {...data}>
         <Table
           headers={[
+            "Идентификатор",
             "Название",
             "Дата",
             "Место",
@@ -97,6 +115,7 @@ export default function Events() {
             "",
           ]}
           rows={(data.data?.items || []).map((s) => [
+            s.external_id || s.id,
             <Link href={`/events/${s.id}`}>{s.title}</Link>,
             s.event_datetime,
             s.location,
@@ -112,7 +131,6 @@ export default function Events() {
       <form onSubmit={submit}>
         {(
           [
-            ["external_id", "Идентификатор", "text"],
             ["title", "Название", "text"],
             ["event_date", "Дата", "date"],
             ["event_time", "Время", "text"],
@@ -127,7 +145,9 @@ export default function Events() {
                 key={k}
                 label={label}
                 value={form.event_date}
-                onChange={(date) => F((current) => ({ ...current, event_date: date }))}
+                onChange={(date) =>
+                  F((current) => ({ ...current, event_date: date }))
+                }
                 required
               />
             );
@@ -138,20 +158,24 @@ export default function Events() {
             <label key={k}>
               {label}{" "}
               <input
-                disabled={Boolean(editing) && k === "external_id"}
                 type={type}
                 inputMode={isTime ? "numeric" : undefined}
                 placeholder={isTime ? "ЧЧ:ММ" : undefined}
                 pattern={isTime ? "(?:[01][0-9]|2[0-3]):[0-5][0-9]" : undefined}
                 title={isTime ? "Введите время в формате ЧЧ:ММ" : undefined}
                 min={type === "number" ? 1 : undefined}
-                required={k !== "external_id"}
+                required
                 value={form[k]}
                 onChange={(event) => {
                   const value = event.target.value;
                   F((current) => ({
                     ...current,
-                    [k]: type === "number" ? Number(value) : isTime ? formatTime(value) : value,
+                    [k]:
+                      type === "number"
+                        ? Number(value)
+                        : isTime
+                          ? formatTime(value)
+                          : value,
                   }));
                 }}
               />
@@ -159,7 +183,7 @@ export default function Events() {
           );
         })}
         <ErrorText value={error} />
-        <button>Сохранить</button>
+        <button disabled={busy}>Сохранить</button>
         {editing && (
           <button
             type="button"

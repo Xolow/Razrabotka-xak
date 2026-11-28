@@ -28,6 +28,11 @@ export interface Registration {
   external_id: string | null;
   student_id: string;
   event_id: string;
+  student?: Pick<
+    Student,
+    "id" | "external_id" | "full_name" | "group_name"
+  > | null;
+  event?: Pick<Event, "id" | "external_id" | "title"> | null;
   status: string;
   registered_at: string | null;
   cancelled_at: string | null;
@@ -39,6 +44,7 @@ export interface History {
   new_status: string;
   changed_at: string | null;
   actor: string;
+  reason?: string | null;
 }
 export interface Dashboard {
   students: number;

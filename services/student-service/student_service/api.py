@@ -73,6 +73,12 @@ async def edit(student_id: UUID, data: StudentUpdate, db: Db) -> Student:
     return await update_student(db, student_id, data)
 
 
+@public.delete("/{student_id}", status_code=204)
+async def delete(student_id: UUID, db: Db) -> Response:
+    await update_student(db, student_id, StudentUpdate(archived=True))
+    return Response(status_code=204)
+
+
 @private.get("/by-external/{external_id:path}", response_model=ImportedStudentRecord)
 async def external(external_id: str, db: Db) -> Student:
     student = await find_external(db, external_id)

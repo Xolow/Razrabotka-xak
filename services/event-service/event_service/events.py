@@ -3,6 +3,7 @@ from hashlib import sha256
 from json import dumps
 from uuid import UUID
 
+from club.identifiers import allocate_identifier
 from club.outbox import emit
 from club.web import ApiError, Page
 from pydantic import BaseModel
@@ -148,6 +149,7 @@ async def create_event(
     event = Event(**data.model_dump(), import_fingerprint=fingerprint, import_key=import_key)
     try:
         async with session.begin():
+            event.external_id = await allocate_identifier(session, "МП-", event.external_id)
             session.add(event)
             await session.flush()
             record = event_record(event, 0)

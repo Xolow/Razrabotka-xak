@@ -10,3 +10,6 @@ export const save = (data: Partial<Student>, id?: string) =>
     body: json(data),
   });
 export const get = (id: string) => request<Student>(`/students/${id}`);
+
+export const remove = (id: string) =>
+  request<void>(`/students/${id}`, { method: "DELETE" });

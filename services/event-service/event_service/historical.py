@@ -61,6 +61,7 @@ def source_state_at(
 def historical_snapshot(rows, at: datetime) -> list[HistoricalEvent]:
     event_versions = defaultdict(list)
     registration_versions = defaultdict(list)
+    original_states = {}
     for kind, payload in rows:
         if kind.startswith("event."):
             state = EventVersion.model_validate(payload)
@@ -68,6 +69,11 @@ def historical_snapshot(rows, at: datetime) -> list[HistoricalEvent]:
         else:
             state = RegistrationRecord.model_validate(payload)
             registration_versions[state.id].append((kind, state))
+            if kind == "registration.created":
+                original_states[state.id] = (
+                    state,
+                    payload.get("source_imported", state.external_id is not None),
+                )
 
     snapshots = {}
     for event_id, versions in event_versions.items():
@@ -80,13 +86,12 @@ def historical_snapshot(rows, at: datetime) -> list[HistoricalEvent]:
                 event=event, registrations=[], unknown_registrations=0
             )
 
-    for versions in registration_versions.values():
-        initial = next((state for kind, state in versions if kind == "registration.created"), None)
+    for identifier, versions in registration_versions.items():
+        initial, imported = original_states.get(identifier, (None, False))
         event_id = versions[0][1].event_id
         snapshot = snapshots.get(event_id)
         if snapshot is None:
             continue
-        imported = initial is not None and initial.external_id is not None
         known = max(
             (
                 state

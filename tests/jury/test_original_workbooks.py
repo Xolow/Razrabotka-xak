@@ -326,8 +326,9 @@ async def test_jury_chess_capacity_and_full_lifecycle(api, original):
 
 async def test_jury_all_cancellations_preserved(api, original):
     records = read_result(await api.get(REGISTRATIONS, params={"status": "CANCELLED"}))["items"]
+    source_events = {event["id"] for event in original.events.values()}
     authoritatively_cancelled = {
-        item["external_id"]: item for item in records if item["external_id"]
+        item["external_id"]: item for item in records if item["event_id"] in source_events
     }
     assert set(authoritatively_cancelled) == set(CANCELLED)
     for key in CANCELLED:

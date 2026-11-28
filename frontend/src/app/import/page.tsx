@@ -46,7 +46,8 @@ export default function Import() {
     [selected, S] = useState<ImportJob | null>(null),
     [errorOffset, EO] = useState(0),
     [preview, P] = useState<ImportPreview | null>(null),
-    [error, E] = useState("");
+    [error, E] = useState(""),
+    [busy, B] = useState(false);
   const jobs = useLoad(() => api.list(offset), [offset]);
   async function refresh(id: string) {
     const j = await api.get(id);
@@ -68,15 +69,23 @@ export default function Import() {
     return () => clearInterval(timer);
   }, [selected?.id, selected?.status]);
   async function act(fn: () => Promise<unknown>) {
+    if (busy) return;
+    B(true);
     try {
       E("");
       await fn();
     } catch (e) {
       E(message(e));
+    } finally {
+      B(false);
     }
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!file || !/\.xlsx$/i.test(file.name)) {
+      E("Выберите файл .xlsx.");
+      return;
+    }
     if (file)
       await act(async () => {
         const j = (await api.upload(file, kind)) as ImportJob;
@@ -89,7 +98,12 @@ export default function Import() {
     <>
       <h1>Импорт Excel</h1>
       <form onSubmit={submit}>
-        <SelectField label="Тип файла" value={kind} options={fileTypes} onChange={K} />
+        <SelectField
+          label="Тип файла"
+          value={kind}
+          options={fileTypes}
+          onChange={K}
+        />
         <label>
           Файл Excel{" "}
           <input
@@ -101,17 +115,20 @@ export default function Import() {
         </label>
         <button
           type="button"
-          disabled={!file}
-          onClick={() =>
-            file &&
-            act(async () =>
+          disabled={!file || busy}
+          onClick={() => {
+            if (!file || !/\.xlsx$/i.test(file.name)) {
+              E("Выберите файл .xlsx.");
+              return;
+            }
+            void act(async () =>
               P((await api.upload(file, kind, true)) as ImportPreview),
-            )
-          }
+            );
+          }}
         >
           Предварительный просмотр
         </button>
-        <button>Импортировать</button>
+        <button disabled={busy}>Импортировать</button>
       </form>
       <ErrorText value={error} />
       {preview != null && (

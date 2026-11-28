@@ -860,7 +860,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_RegistrationRecord_"
+                  "$ref": "#/components/schemas/Page_RegistrationWithReferences_"
                 }
               }
             }
@@ -1011,7 +1011,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_RegistrationRecord_"
+                  "$ref": "#/components/schemas/Page_RegistrationWithReferences_"
                 }
               }
             }
@@ -1183,7 +1183,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RegistrationRecord"
+                  "$ref": "#/components/schemas/RegistrationWithReferences"
                 }
               }
             }
@@ -1899,6 +1899,37 @@
         ],
         "title": "EventRecord"
       },
+      "EventReference": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "external_id",
+          "title"
+        ],
+        "title": "EventReference"
+      },
       "EventUpdate": {
         "properties": {
           "title": {
@@ -2062,11 +2093,11 @@
         ],
         "title": "Page[EventRecord]"
       },
-      "Page_RegistrationRecord_": {
+      "Page_RegistrationWithReferences_": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/RegistrationRecord"
+              "$ref": "#/components/schemas/RegistrationWithReferences"
             },
             "type": "array",
             "title": "Items"
@@ -2091,7 +2122,7 @@
           "limit",
           "offset"
         ],
-        "title": "Page[RegistrationRecord]"
+        "title": "Page[RegistrationWithReferences]"
       },
       "RegistrationCreate": {
         "properties": {
@@ -2207,6 +2238,121 @@
         ],
         "title": "RegistrationRecord"
       },
+      "RegistrationWithReferences": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Event Id"
+          },
+          "student_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Student Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          },
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "attended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attended At"
+          },
+          "student": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudentReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "external_id",
+          "event_id",
+          "student_id",
+          "status",
+          "created_at",
+          "updated_at",
+          "registered_at",
+          "cancelled_at",
+          "attended_at",
+          "student",
+          "event"
+        ],
+        "title": "RegistrationWithReferences"
+      },
       "Status": {
         "type": "string",
         "enum": [
@@ -2215,6 +2361,41 @@
           "CANCELLED"
         ],
         "title": "Status"
+      },
+      "StudentReference": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "group_name": {
+            "type": "string",
+            "title": "Group Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "full_name",
+          "group_name"
+        ],
+        "title": "StudentReference"
       },
       "UndoAttendance": {
         "properties": {

@@ -153,6 +153,26 @@ class RegistrationRecord(BaseModel):
     attended_at: datetime | None
 
 
+class StudentReference(BaseModel):
+    id: UUID
+    external_id: str | None = None
+    full_name: str
+    group_name: str
+
+
+class EventReference(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    external_id: str | None
+    title: str
+
+
+class RegistrationWithReferences(RegistrationRecord):
+    student: StudentReference | None
+    event: EventReference | None
+
+
 class HistoryRecord(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

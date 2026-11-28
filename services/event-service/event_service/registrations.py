@@ -1,6 +1,7 @@
 from uuid import UUID
 
 import httpx
+from club.identifiers import allocate_identifier
 from club.outbox import emit
 from club.web import ApiError, Page
 from sqlalchemy import func, select
@@ -167,6 +168,9 @@ async def create_registration(
                     )
                 if await occupied_places(session, event.id) >= event.capacity:
                     raise ApiError(409, "EVENT_FULL", "Свободных мест нет")
+            registration.external_id = await allocate_identifier(
+                session, "РЕГ-", registration.external_id
+            )
             session.add(registration)
             await session.flush()
             if not imported:
@@ -180,7 +184,11 @@ async def create_registration(
                     )
                 )
             record = RegistrationRecord.model_validate(registration)
-            emit(session, "registration.created", record.model_dump(mode="json"))
+            emit(
+                session,
+                "registration.created",
+                {**record.model_dump(mode="json"), "source_imported": imported},
+            )
     except IntegrityError:
         if imported:
             existing = await find_registration_external(session, data.external_id)

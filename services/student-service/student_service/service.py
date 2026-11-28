@@ -3,6 +3,7 @@ from hashlib import sha256
 from json import dumps
 from uuid import UUID
 
+from club.identifiers import allocate_identifier
 from club.outbox import emit
 from club.web import ApiError, Page
 from sqlalchemy import func, or_, select
@@ -79,9 +80,13 @@ async def create_student(
             data.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )
         fingerprint = sha256(canonical.encode()).hexdigest()
-    student = Student(**data.model_dump(), import_fingerprint=fingerprint, import_key=import_key)
+    values = data.model_dump()
     try:
         async with session.begin():
+            values["external_id"] = await allocate_identifier(
+                session, "СТ-", requested=values.get("external_id")
+            )
+            student = Student(**values, import_fingerprint=fingerprint, import_key=import_key)
             session.add(student)
             await session.flush()
             emit(

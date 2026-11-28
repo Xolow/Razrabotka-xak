@@ -10,3 +10,5 @@ RabbitMQ exchange `studentclub.events` использует topic routing по �
 | `import.completed`, `import.failed` | Идентификатор, вид импорта, состояние задачи и счётчики результата |
 
 Аналитика подписана на студенческие, событийные и регистрационные сообщения через очередь `studentclub.analytics`. После исчерпания попыток обработки она отклоняет сообщение и RabbitMQ сохраняет его в `studentclub.analytics.dead`. Задания Celery идут через отдельные очереди `studentclub.import` и `studentclub.exports`.
+
+Событие `registration.created` может содержать флаг `source_imported`. Он отличает загрузку источника от ручной заявки с автоматически выданным номером. Старые сообщения без флага продолжают читаться.

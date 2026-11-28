@@ -5,7 +5,7 @@
 | Сервис | Маршруты |
 | --- | --- |
 | Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `GET/POST /auth/organizers`, `PATCH /auth/password`, `POST /auth/organizers/{id}/reset-password` |
-| Student | `GET/POST /students`, `GET/PATCH /students/{id}` |
+| Student | `GET/POST /students`, `GET/PATCH/DELETE /students/{id}` |
 | Event | `GET/POST /events`, `GET/PATCH /events/{id}`, `GET /events/{id}/availability`, `GET /events/{id}/participants`, `POST /events/{id}/attendance/close`, `POST /events/{id}/attendance/reopen`, `GET /events/{id}/attendance/history` |
 | Registration | `GET/POST /registrations`, `GET /registrations/{id}`, `POST /registrations/{id}/cancel`, `POST /registrations/{id}/attend`, `POST /registrations/{id}/undo-attendance`, `GET /registrations/{id}/history` |
 | Import | `GET/POST /imports`, `POST /imports/preview`, `GET /imports/{id}`, `GET /imports/{id}/errors`, `GET /imports/{id}/export-errors`, `POST /imports/{id}/retry` |
@@ -33,3 +33,9 @@
 Экспорт через `GET /analytics/export` возвращает XLSX. Запрос с заголовком `Prefer: respond-async` возвращает `202` и заголовок `Location` с адресом состояния задачи. Когда задача завершится, добавьте `/download` к этому адресу.
 
 Для обновления контрактов после изменения схем запустите `.venv/bin/python scripts/openapi.py`.
+
+Студенты, мероприятия и заявки, созданные через интерфейс, получают номера `СТ-…`, `МП-…` и `РЕГ-…`. При создании студента или мероприятия через API явно переданный `external_id` сохраняется; импорт хранит номера источника. UUID остаётся ключом маршрута.
+
+`DELETE /students/{id}` возвращает `204` и архивирует запись. Старые заявки, карточка и история студента сохраняются. Студент больше не появляется в обычном списке и недоступен для новой ручной регистрации.
+
+Публичные ответы списка и карточки заявок, а также списка участников содержат `student` с ФИО и номером и `event` с названием и номером. Поля `student_id` и `event_id` остаются доступны клиентам. При временной недоступности Student Service поле `student` может быть пустым. Пустой массив журнала означает отсутствие записанных изменений, например при импорте исходного статуса.

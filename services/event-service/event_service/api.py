@@ -23,6 +23,7 @@ from event_service.events import (
     update_event,
 )
 from event_service.models import Event, Registration, Status
+from event_service.references import page_with_references, with_references
 from event_service.registrations import (
     change_status,
     create_registration,
@@ -46,6 +47,7 @@ from event_service.schemas import (
     RegistrationCreate,
     RegistrationImport,
     RegistrationRecord,
+    RegistrationWithReferences,
     UndoAttendance,
 )
 
@@ -132,31 +134,37 @@ async def event_attendance_history(event_id: UUID, db: Db) -> list[AttendanceHis
     return await attendance_history(db, event_id)
 
 
-@events.get("/{event_id}/participants", response_model=Page[RegistrationRecord])
+@events.get("/{event_id}/participants", response_model=Page[RegistrationWithReferences])
 async def event_participants(
     event_id: UUID,
     db: Db,
+    config: Config,
+    client: Http,
     status: Status | None = None,
     include_cancelled: bool = False,
     limit: Limit = 50,
     offset: Offset = 0,
-) -> Page[RegistrationRecord]:
+) -> Page[RegistrationWithReferences]:
     await get_event(db, event_id)
-    return await list_registrations(
+    page = await list_registrations(
         db, event_id, None, status, limit, offset, active_only=not include_cancelled
     )
+    return await page_with_references(db, client, config, page)
 
 
-@registrations.get("", response_model=Page[RegistrationRecord])
+@registrations.get("", response_model=Page[RegistrationWithReferences])
 async def registration_list(
     db: Db,
+    config: Config,
+    client: Http,
     event_id: UUID | None = None,
     student_id: UUID | None = None,
     status: Status | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
-) -> Page[RegistrationRecord]:
-    return await list_registrations(db, event_id, student_id, status, limit, offset)
+) -> Page[RegistrationWithReferences]:
+    page = await list_registrations(db, event_id, student_id, status, limit, offset)
+    return await page_with_references(db, client, config, page)
 
 
 @registrations.post("", response_model=RegistrationRecord, status_code=201)
@@ -178,9 +186,12 @@ async def registration_create(
     return row
 
 
-@registrations.get("/{registration_id}", response_model=RegistrationRecord)
-async def registration_get(registration_id: UUID, db: Db) -> Registration:
-    return await get_registration(db, registration_id)
+@registrations.get("/{registration_id}", response_model=RegistrationWithReferences)
+async def registration_get(
+    registration_id: UUID, db: Db, config: Config, client: Http
+) -> RegistrationWithReferences:
+    record = RegistrationRecord.model_validate(await get_registration(db, registration_id))
+    return (await with_references(db, client, config, [record]))[0]
 
 
 @registrations.post("/{registration_id}/cancel", response_model=RegistrationRecord)

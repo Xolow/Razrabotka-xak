@@ -51,3 +51,43 @@ def test_historical_import_distinguishes_undated_and_dated_records():
     result = historical_snapshot(rows, observed)[0]
     assert result.unknown_registrations == 0
     assert len(result.registrations) == 3
+
+
+def test_numbered_manual_record_uses_observation_time():
+    opened = datetime(2026, 11, 28, 12, tzinfo=UTC)
+    before = opened + timedelta(minutes=4)
+    observed = opened + timedelta(minutes=5)
+    event_id = uuid4()
+    rows = [
+        (
+            "event.created",
+            {
+                "id": str(event_id),
+                "title": "История автонумерации",
+                "external_id": "МП-001",
+                "event_datetime": opened.isoformat(),
+                "location": "Аудитория",
+                "organizer": "Тест",
+                "capacity": 4,
+                "updated_at": opened.isoformat(),
+            },
+        ),
+        (
+            "registration.created",
+            {
+                "id": str(uuid4()),
+                "external_id": "РЕГ-001",
+                "student_id": str(uuid4()),
+                "event_id": str(event_id),
+                "status": "REGISTERED",
+                "created_at": observed.isoformat(),
+                "updated_at": observed.isoformat(),
+                "registered_at": before.isoformat(),
+                "attended_at": None,
+                "cancelled_at": None,
+                "source_imported": False,
+            },
+        ),
+    ]
+    assert historical_snapshot(rows, before)[0].registrations == []
+    assert historical_snapshot(rows, observed)[0].registrations[0].external_id == "РЕГ-001"

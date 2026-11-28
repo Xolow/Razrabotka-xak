@@ -20,6 +20,11 @@ export default function Login() {
     const fields = new FormData(event.currentTarget);
     const submittedUsername = String(fields.get("username") ?? "").trim();
     const submittedPassword = String(fields.get("password") ?? "");
+    if (busy) return;
+    if (!submittedUsername || !submittedPassword.trim()) {
+      setError("Введите логин и пароль.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -61,8 +66,16 @@ export default function Login() {
           name="password"
           required
         />
-        {error && <p className="text-[13px] text-red-400" role="alert">{error}</p>}
-        <button type="submit" disabled={busy} className="mt-1 inline-flex h-[54px] items-center justify-center gap-2 rounded-[12px] bg-[#0066ff] text-[17px] font-semibold text-white transition-colors hover:bg-[#0052cc] disabled:opacity-50 md:h-[56px]">
+        {error && (
+          <p className="text-[13px] text-red-400" role="alert">
+            {error}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={busy}
+          className="mt-1 inline-flex h-[54px] items-center justify-center gap-2 rounded-[12px] bg-[#0066ff] text-[17px] font-semibold text-white transition-colors hover:bg-[#0052cc] disabled:opacity-50 md:h-[56px]"
+        >
           {busy ? "Вход…" : "Войти"}
           <ArrowRight size={18} />
         </button>

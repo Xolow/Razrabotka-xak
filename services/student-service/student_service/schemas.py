@@ -87,6 +87,7 @@ class StudentIdentity(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    external_id: str | None
     full_name: str
     group_name: str
 
