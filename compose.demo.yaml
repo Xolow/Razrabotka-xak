@@ -1,0 +1,21 @@
+services:
+  auth:
+    image: ${COMPOSE_PROJECT_NAME}-auth
+
+  seed-demo:
+    profiles: [seed]
+    image: ${COMPOSE_PROJECT_NAME}-auth
+    environment:
+      DEMO_USERNAME: ${DEMO_USERNAME:-organizer}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?run scripts/start_demo.sh}
+    working_dir: /repo
+    command: [python, scripts/seed_demo.py]
+    volumes:
+      - ./scripts:/repo/scripts:ro
+      - ./data/demo:/repo/data/demo:ro
+    networks: [apps]
+
+volumes:
+  postgres:
+    labels:
+      org.studentclub.team-demo.checkout: ${TEAM_DEMO_CHECKOUT:?run scripts/start_demo.sh}

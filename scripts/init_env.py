@@ -1,6 +1,11 @@
 import os
+from argparse import ArgumentParser
 from pathlib import Path
 from secrets import token_hex
+
+parser = ArgumentParser(description="Создать локальный файл настроек с новыми паролями")
+parser.add_argument("--output", type=Path, default=Path(".env"))
+args = parser.parse_args()
 
 example = Path(".env.example")
 values = {
@@ -25,11 +30,11 @@ for line in example.read_text().splitlines():
     key = line.partition("=")[0]
     lines.append(f"{key}={values[key]}" if key in values else line)
 
-path = Path(".env")
+path = args.output
 try:
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
         handle.write("\n".join(lines) + "\n")
 except FileExistsError:
-    print(".env уже существует")
+    print(f"{path} уже существует")
 else:
-    print("Создан .env; учётная запись организатора указана в DEMO_USERNAME и DEMO_PASSWORD.")
+    print(f"Создан {path}. Учётная запись организатора указана в DEMO_USERNAME и DEMO_PASSWORD.")
