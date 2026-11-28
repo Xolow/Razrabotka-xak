@@ -94,3 +94,5 @@ BASE_URL=http://localhost:18080 npm run e2e
 Приложение использует Python 3.12, FastAPI, Pydantic, Uvicorn, PostgreSQL, SQLAlchemy 2, Alembic, RabbitMQ, Celery, Redis и openpyxl. Отчёты агрегируются запросами PostgreSQL. Формирование книг выполняется через openpyxl.
 
 [Бизнес-правила](docs/business-rules.md) · [Модель данных](docs/database.md) · [Руководство организатора](docs/user-guide.md) · [Сценарий демонстрации](docs/demo-scenario.md) · [Отчёт о реализации](docs/implementation-report.md)
+
+[Доработки бэкенда](docs/backend-completion.md) · [HTTPS и развёртывание](docs/deployment.md) · [Резервное копирование](docs/backups.md)

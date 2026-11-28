@@ -1,0 +1,29 @@
+services:
+  backup:
+    profiles: [backup]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    user: "${BACKUP_UID:-1000}:${BACKUP_GID:-1000}"
+    entrypoint: ["/bin/sh", "/opt/backup/backup.sh"]
+    command: [schedule]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run scripts/init_env.py}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?run scripts/init_env.py}
+      STUDENT_DB_PASSWORD: ${STUDENT_DB_PASSWORD:?run scripts/init_env.py}
+      EVENT_DB_PASSWORD: ${EVENT_DB_PASSWORD:?run scripts/init_env.py}
+      IMPORT_DB_PASSWORD: ${IMPORT_DB_PASSWORD:?run scripts/init_env.py}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:?run scripts/init_env.py}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETRY_SECONDS: ${BACKUP_RETRY_SECONDS:-300}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    volumes:
+      - type: bind
+        source: ${BACKUP_DIR:-./backups}
+        target: /backups
+        bind:
+          create_host_path: false
+      - ./infrastructure/backup:/opt/backup:ro
+    networks: [data]
+    depends_on:
+      postgres:
+        condition: service_healthy

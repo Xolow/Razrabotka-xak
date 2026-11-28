@@ -4,16 +4,16 @@
 
 | Сервис | Маршруты |
 | --- | --- |
-| Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` |
+| Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `GET/POST /auth/organizers`, `PATCH /auth/password`, `POST /auth/organizers/{id}/reset-password` |
 | Student | `GET/POST /students`, `GET/PATCH /students/{id}` |
-| Event | `GET/POST /events`, `GET/PATCH /events/{id}`, `GET /events/{id}/availability`, `GET /events/{id}/participants` |
-| Registration | `GET/POST /registrations`, `GET /registrations/{id}`, `POST /registrations/{id}/cancel`, `POST /registrations/{id}/attend`, `GET /registrations/{id}/history` |
+| Event | `GET/POST /events`, `GET/PATCH /events/{id}`, `GET /events/{id}/availability`, `GET /events/{id}/participants`, `POST /events/{id}/attendance/close`, `POST /events/{id}/attendance/reopen`, `GET /events/{id}/attendance/history` |
+| Registration | `GET/POST /registrations`, `GET /registrations/{id}`, `POST /registrations/{id}/cancel`, `POST /registrations/{id}/attend`, `POST /registrations/{id}/undo-attendance`, `GET /registrations/{id}/history` |
 | Import | `GET/POST /imports`, `POST /imports/preview`, `GET /imports/{id}`, `GET /imports/{id}/errors`, `GET /imports/{id}/export-errors`, `POST /imports/{id}/retry` |
 | Analytics | `GET /analytics/dashboard`, `GET /analytics/events`, `GET /analytics/events/{id}`, `GET /analytics/attendance`, `GET /analytics/export`, `GET /analytics/exports/{id}`, `GET /analytics/exports/{id}/download` |
 
 Логин принимает `username` и `password`. Его ответ содержит `access_token`, `token_type` и `expires_in`. В защищённых запросах передавайте `Authorization: Bearer <access_token>`. Идентификаторы в URL — UUID. `external_id` обозначает идентификатор из источника.
 
-Запросы списков поддерживают `limit` и `offset`, ответ содержит `items`, `total`, `limit`, `offset`. Поиск студентов использует `q`, фильтр группы — `group_name`. Для мероприятий используйте `q`, для регистраций — `event_id`, `student_id` и `status`. В отчётах можно передать `as_of` как дату ISO 8601 или время с часовым поясом.
+Запросы списков поддерживают `limit` и `offset`, ответ содержит `items`, `total`, `limit`, `offset`. Поиск студентов использует `q`, фильтр группы — `group_name`. Для мероприятий используйте `q`, для регистраций — `event_id`, `student_id` и `status`. В отчётах можно передать `as_of` как дату ISO 8601 или время с часовым поясом. Исторический режим `history_at` восстанавливает состояние на заданный момент и используется отдельно от `as_of`.
 
 Пример тела ответа при заполненном мероприятии.
 

@@ -1,0 +1,20 @@
+services:
+  gateway:
+    ports: !override
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${GATEWAY_PORT:-8080}:80"
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${GATEWAY_TLS_PORT:-8443}:443"
+    environment:
+      TLS_SERVER_NAME: ${TLS_SERVER_NAME:?set TLS_SERVER_NAME for the certificate}
+      TLS_PUBLIC_AUTHORITY: ${TLS_PUBLIC_AUTHORITY:?set TLS_PUBLIC_AUTHORITY for the HTTP redirect}
+      TLS_HSTS_MAX_AGE: ${TLS_HSTS_MAX_AGE:-31536000}
+      NGINX_ENVSUBST_FILTER: "^TLS_"
+    volumes: !override
+      - ./infrastructure/nginx/upstreams.conf:/etc/nginx/conf.d/upstreams.conf:ro
+      - ./infrastructure/nginx/routes.conf:/etc/nginx/studentclub/routes.conf:ro
+      - ./infrastructure/nginx/https.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - type: bind
+        source: ${STUDENTCLUB_TLS_DIR:?set STUDENTCLUB_TLS_DIR to the certificate directory}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false

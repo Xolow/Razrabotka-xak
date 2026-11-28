@@ -62,6 +62,30 @@ jobs:
           echo "::add-mask::$DEMO_PASSWORD"
           cd frontend
           BASE_URL=http://localhost:8080 npm run e2e
+      - name: Check PostgreSQL backup and isolated restore
+        run: |
+          export BACKUP_UID="$(id -u)" BACKUP_GID="$(id -g)"
+          export BACKUP_DIR="$RUNNER_TEMP/studentclub-backups"
+          install -d -m 700 "$BACKUP_DIR"
+          docker compose -f compose.yaml -f compose.backup.yaml --profile backup run --rm --no-deps backup snapshot
+          snapshot="$(basename "$BACKUP_DIR"/*T*Z-*)"
+          docker compose -p restore-ci up -d --wait postgres
+          scripts/manage_backups.sh restore restore-ci "$snapshot"
+          if scripts/manage_backups.sh restore restore-ci "$snapshot"; then exit 1; fi
+      - name: Check HTTPS gateway
+        run: |
+          export TLS_SERVER_NAME=localhost TLS_PUBLIC_AUTHORITY=localhost:8443 TLS_HSTS_MAX_AGE=0
+          export STUDENTCLUB_TLS_DIR="$RUNNER_TEMP/studentclub-tls"
+          install -d -m 700 "$STUDENTCLUB_TLS_DIR"
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -keyout "$STUDENTCLUB_TLS_DIR/privkey.pem" \
+            -out "$STUDENTCLUB_TLS_DIR/fullchain.pem"
+          docker compose -f compose.yaml -f compose.tls.yaml up -d --no-deps --wait gateway
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:8080/login)" = 308
+          curl --fail --cacert "$STUDENTCLUB_TLS_DIR/fullchain.pem" https://localhost:8443/login -o /dev/null
+      - name: Stop isolated restore database
+        if: always()
+        run: docker compose -p restore-ci down -v --remove-orphans
       - name: Stop services
         if: always()
         run: docker compose down -v --remove-orphans

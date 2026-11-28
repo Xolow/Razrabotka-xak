@@ -1,0 +1,29 @@
+server {
+    listen 80;
+    server_name ${TLS_SERVER_NAME};
+    server_tokens off;
+
+    location = /health/live {
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    location / {
+        return 308 https://${TLS_PUBLIC_AUTHORITY}$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${TLS_SERVER_NAME};
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:studentclub_tls:10m;
+    ssl_session_timeout 10m;
+    ssl_session_tickets off;
+
+    add_header Strict-Transport-Security "max-age=${TLS_HSTS_MAX_AGE}" always;
+    include /etc/nginx/studentclub/routes.conf;
+}
