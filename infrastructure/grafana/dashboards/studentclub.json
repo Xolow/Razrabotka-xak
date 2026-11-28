@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 39,
+  "uid": "studentclub",
+  "title": "StudentClub",
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP по сервисам",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by(service) (rate(studentclub_http_requests_total[5m]))",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Задержка HTTP p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by(service, le) (rate(studentclub_http_duration_seconds_bucket[5m])))",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Ошибки HTTP",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by(service, status) (rate(studentclub_http_requests_total{status=~\"4..|5..\"}[5m]))",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Регистрации по результату",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by(result) (increase(studentclub_registration_requests_total[5m]))",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Дубликаты",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "increase(studentclub_registration_duplicates_total[5m])",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Импорты и ошибки",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"studentclub_import_(jobs|errors)\"}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Неопубликованные события",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "studentclub_outbox_pending",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Доступность сервисов",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "StudentClubPrometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "up{job=\"studentclub\"} * on(instance) studentclub_service_up",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "StudentClubPrometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+body {
+  font:
+    16px system-ui,
+    sans-serif;
+  color: #222;
+  margin: 0;
+}
+nav {
+  padding: 1rem;
+  background: #eee;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+main {
+  padding: 1rem;
+  max-width: 1200px;
+  margin: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1rem 0;
+}
+td,
+th {
+  border: 1px solid #bbb;
+  padding: 0.4rem;
+  text-align: left;
+}
+label {
+  display: block;
+  margin: 0.6rem 0;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 0.3rem;
+}
+button {
+  margin-right: 0.4rem;
+  cursor: pointer;
+}
+form,
+section {
+  margin: 1rem 0;
+}
+[role="alert"] {
+  color: #a00000;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
