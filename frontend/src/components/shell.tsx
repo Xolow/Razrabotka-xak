@@ -93,7 +93,10 @@ export function Shell({ children }: { children: ReactNode }) {
         </header>
 
         <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 pb-24 md:px-10 md:py-10 lg:px-14">
-          <div className="workspace max-w-[720px] pb-8 md:pb-16">
+          <div className={cn(
+            "workspace pb-8 md:pb-16",
+            isCurrent("/analytics") ? "w-full" : "max-w-[720px]",
+          )}>
             {children}
           </div>
         </main>

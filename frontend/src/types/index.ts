@@ -53,15 +53,18 @@ export interface Dashboard {
   attended: number;
   cancelled: number;
 }
-export interface Report extends Event {
+export interface Report extends Omit<Event, "available_places"> {
+  available_places: number | null;
   active_registrations: number;
   attended: number;
   cancelled: number;
-  occupancy_rate: number;
+  occupancy_rate: number | null;
   attendance_rate: number | null;
   unconfirmed_attendance: number | null;
+  no_show?: number | null;
   participants?: ReportParticipant[];
   unconfirmed_participants?: ReportParticipant[];
+  no_show_participants?: ReportParticipant[];
 }
 export interface ReportParticipant {
   id: string;

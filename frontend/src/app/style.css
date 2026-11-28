@@ -210,7 +210,7 @@ button:not(:disabled) {
   cursor: pointer;
 }
 
-.workspace button {
+.workspace button:where(:not(.calendar-popover *)) {
   min-height: 44px;
   max-width: 100%;
   padding: 8px 14px;
@@ -221,8 +221,47 @@ button:not(:disabled) {
   font-weight: 600;
 }
 
-.workspace button:hover:not(:disabled) {
+.workspace button:hover:not(:disabled):where(:not(.calendar-popover *)) {
   background: #2a2d36;
+}
+
+.workspace-dialog {
+  width: min(100% - 32px, 40rem);
+  max-width: none;
+  max-height: min(100% - 32px, 48rem);
+  margin: auto;
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid #ffffff18;
+  border-radius: 18px;
+  background: #1a1c22;
+  color: var(--foreground);
+  box-shadow: 0 24px 80px #0009;
+}
+
+.workspace-dialog::backdrop {
+  background: #000a;
+  backdrop-filter: blur(3px);
+}
+
+.workspace-dialog--wide {
+  width: min(100% - 32px, 64rem);
+}
+
+.workspace-dialog h2 {
+  margin: 0 0 16px;
+}
+
+.workspace-dialog form {
+  margin: 0;
+  padding: 0;
+}
+
+.workspace-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 :is(.select-field, .date-field) {
@@ -274,6 +313,7 @@ button:not(:disabled) {
   max-height: var(--radix-popover-content-available-height);
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-wrap: normal;
   padding: 12px;
   border: 1px solid #ffffff1a;
   border-radius: 16px;
@@ -509,7 +549,7 @@ button:not(:disabled) {
   font-size: 14px;
 }
 
-.workspace [role="alert"] {
+.workspace [role="alert"]:where(:not(.date-field-error)) {
   margin-block: 12px;
   border-radius: 12px;
   background: #2a1215;

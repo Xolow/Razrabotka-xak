@@ -1,4 +1,5 @@
 "use client";
+import { formatEventDateTime } from "@/lib/date-time";
 import { registrationStatus } from "@/components/status";
 import { SelectField } from "@/components/select-field";
 import { use, useState } from "react";
@@ -50,7 +51,7 @@ export default function EventPage({
             <h1>{event.data.title}</h1>
             <p>Идентификатор: {event.data.external_id || event.data.id}</p>
             <p>
-              {event.data.event_datetime} · {event.data.location}
+              <span style={{ whiteSpace: "nowrap" }}>{formatEventDateTime(event.data.event_datetime)}</span> · {event.data.location}
             </p>
             <p>
               Вместимость: {event.data.capacity}; занято:{" "}

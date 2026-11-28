@@ -1,0 +1,144 @@
+.board {
+  --stacked: 0;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+  width: 100%;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  grid-column: span var(--widget-width);
+  min-height: max(var(--widget-min-height), var(--widget-height, 0px));
+  min-width: 0;
+  border: 1px solid #ffffff12;
+  border-radius: 18px;
+  background: #1a1c22;
+}
+
+.card[data-dragging] { opacity: .65; }
+
+.card[data-drop-target] {
+  outline: 2px solid #75b5ff;
+  outline-offset: -2px;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: start;
+  gap: 4px;
+  padding: 12px 14px 4px;
+}
+
+.header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 9px 0;
+  font-size: clamp(.875rem, 1.4vw, 1.1rem);
+  line-height: 1.4;
+}
+
+.card .grip,
+.card .remove,
+.card .edge,
+.card .corner {
+  display: grid;
+  flex: none;
+  min-height: 0;
+  place-items: center;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #ffffff8c;
+  line-height: 1;
+}
+
+.card .grip:hover,
+.card .remove:hover,
+.card .edge:hover,
+.card .corner:hover {
+  background: #86b6ff20;
+  color: #fff;
+}
+
+.card :is(.grip, .remove, .edge, .corner):focus-visible {
+  outline-offset: -2px;
+}
+
+.card .grip,
+.card .remove {
+  width: 32px;
+  height: 38px;
+  font-size: 20px;
+}
+
+.card .grip {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.card .grip:active { cursor: grabbing; }
+
+.body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin-right: 18px;
+  padding: 4px 8px 30px 20px;
+}
+
+.card .edge {
+  position: absolute;
+  z-index: 1;
+  inset: 42px 0 30px auto;
+  width: 18px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.edge::after {
+  content: "↔";
+  display: grid;
+  width: 17px;
+  height: 24px;
+  place-items: center;
+  border-radius: 5px;
+  background: #86b6ff20;
+  color: #a8caff;
+  font-size: 13px;
+}
+
+.card .corner {
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 0 auto;
+  width: 32px;
+  height: 30px;
+  color: #86b6ffbd;
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+@container (max-width: 620px) {
+  .board { --stacked: 1; }
+  .card { grid-column: 1 / -1; }
+  .card .edge { display: none; }
+  .card .corner {
+    width: 44px;
+    height: 44px;
+    cursor: ns-resize;
+  }
+  .body {
+    margin-right: 8px;
+    padding-right: 12px;
+    padding-bottom: 44px;
+  }
+}

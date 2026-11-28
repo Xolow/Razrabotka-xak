@@ -1,7 +1,7 @@
 "use client";
 import { registrationStatus } from "@/components/status";
 import { SelectField } from "@/components/select-field";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import * as api from "@/api/registrations";
 import type { History, Registration } from "@/types";
 import {
@@ -34,22 +34,22 @@ export default function Registrations() {
     [offset, O] = useState(0),
     [history, H] = useState<History[] | null>(null),
     [historySelected, HS] = useState(""),
-    [selectionVersion, SV] = useState(0),
     [historyLoading, HL] = useState(false),
     [error, E] = useState("");
   const historyRequest = useRef(0);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (selectionVersion) historyHeading.current?.focus();
-  }, [selectionVersion]);
+  const historyTrigger = useRef<HTMLButtonElement>(null);
   const data = useLoad(() => api.list(status, offset), [status, offset]);
-  async function show(id: string, label: string) {
+  async function show(id: string, label: string, trigger: HTMLButtonElement) {
     const requestId = ++historyRequest.current;
+    historyTrigger.current = trigger;
     HS(label);
-    SV((version) => version + 1);
     HL(true);
     H(null);
     E("");
+    historyDialog.current?.showModal();
+    historyHeading.current?.focus();
     try {
       const result = await api.history(id);
       if (requestId === historyRequest.current) H(result);
@@ -58,6 +58,16 @@ export default function Registrations() {
     } finally {
       if (requestId === historyRequest.current) HL(false);
     }
+  }
+  function closeHistory() {
+    // Invalidate in-flight work so a response from a prior opening cannot
+    // populate the next student's dialog.
+    ++historyRequest.current;
+    HL(false);
+    H(null);
+    E("");
+    HS("");
+    historyTrigger.current?.focus();
   }
   return (
     <>
@@ -81,7 +91,9 @@ export default function Registrations() {
               event,
               registrationStatus(registration.status),
               <button
-                onClick={() => show(registration.id, `${student} — ${event}`)}
+                onClick={(e) =>
+                  show(registration.id, `${student} — ${event}`, e.currentTarget)
+                }
               >
                 История
               </button>,
@@ -90,14 +102,19 @@ export default function Registrations() {
         />
         <Pager offset={offset} total={data.data?.total || 0} onChange={O} />
       </State>
-      {historySelected && (
-        <section aria-labelledby="history-heading">
+      <dialog
+        ref={historyDialog}
+        className="workspace-dialog workspace-dialog--wide"
+        aria-labelledby="history-heading"
+        onClose={closeHistory}
+      >
+        <section>
           <h2 id="history-heading" ref={historyHeading} tabIndex={-1}>
             История изменений
           </h2>
           <p>{historySelected}</p>
           <ErrorText value={error} />
-          {historyLoading && <p>Загрузка истории…</p>}
+          {historyLoading && <p role="status">Загрузка истории…</p>}
           {!historyLoading && history?.length === 0 && (
             <p>История изменений отсутствует.</p>
           )}
@@ -113,8 +130,13 @@ export default function Registrations() {
               ])}
             />
           )}
+          <div className="workspace-dialog-actions">
+            <button type="button" onClick={() => historyDialog.current?.close()}>
+              Закрыть
+            </button>
+          </div>
         </section>
-      )}
+      </dialog>
     </>
   );
 }

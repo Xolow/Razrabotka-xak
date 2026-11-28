@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, type FormEvent } from "react";
+import { useState, useEffect, useRef, type FormEvent } from "react";
 import * as api from "@/api/imports";
 import type { ImportJob, ImportPreview } from "@/types";
 import { SelectField } from "@/components/select-field";
@@ -47,12 +47,33 @@ export default function Import() {
     [errorOffset, EO] = useState(0),
     [preview, P] = useState<ImportPreview | null>(null),
     [error, E] = useState(""),
-    [busy, B] = useState(false);
+    [busy, B] = useState(false),
+    [resultLoading, RL] = useState(false),
+    [resultError, RE] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const request = useRef(0);
   const jobs = useLoad(() => api.list(offset), [offset]);
-  async function refresh(id: string) {
-    const j = await api.get(id);
-    S(j);
-    if (selected?.id !== id) EO(0);
+  function openResult(trigger: HTMLElement | null) {
+    returnFocus.current = trigger;
+    RE("");
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }
+  async function showResult(id: string, trigger: HTMLElement) {
+    const sequence = ++request.current;
+    S(null);
+    EO(0);
+    RL(true);
+    openResult(trigger);
+    try {
+      const job = await api.get(id);
+      if (request.current === sequence) S(job);
+    } catch (e) {
+      if (request.current === sequence) RE(message(e));
+    } finally {
+      if (request.current === sequence) RL(false);
+    }
   }
   const errors = useLoad(
     () =>
@@ -61,12 +82,29 @@ export default function Import() {
   );
   useEffect(() => {
     if (!selected || !["pending", "running"].includes(selected.status)) return;
+    let active = true;
+    let inFlight = false;
+    const sequence = request.current;
     const timer = setInterval(() => {
-      refresh(selected.id)
-        .then(() => jobs.reload())
-        .catch((e) => E(message(e)));
+      if (inFlight) return;
+      inFlight = true;
+      api.get(selected.id)
+        .then((job) => {
+          if (!active || request.current !== sequence) return;
+          S(job);
+          jobs.reload();
+        })
+        .catch((e) => {
+          if (active && request.current === sequence) RE(message(e));
+        })
+        .finally(() => {
+          inFlight = false;
+        });
     }, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [selected?.id, selected?.status]);
   async function act(fn: () => Promise<unknown>) {
     if (busy) return;
@@ -89,8 +127,11 @@ export default function Import() {
     if (file)
       await act(async () => {
         const j = (await api.upload(file, kind)) as ImportJob;
+        ++request.current;
         S(j);
         EO(0);
+        RL(false);
+        openResult(uploadButton.current);
         jobs.reload();
       });
   }
@@ -128,7 +169,7 @@ export default function Import() {
         >
           Предварительный просмотр
         </button>
-        <button disabled={busy}>Импортировать</button>
+        <button ref={uploadButton} disabled={busy}>Импортировать</button>
       </form>
       <ErrorText value={error} />
       {preview != null && (
@@ -163,7 +204,7 @@ export default function Import() {
         </section>
       )}
       <h2>История импорта</h2>
-      <State {...jobs}>
+      <State {...jobs} loading={jobs.loading && !jobs.data}>
         <Table
           headers={["Файл", "Тип", "Состояние", "Обработано", "Ошибки", ""]}
           rows={(jobs.data?.items || []).map((j) => [
@@ -172,56 +213,86 @@ export default function Import() {
             importStatus(j.status),
             `${j.processed_rows ?? 0} / ${j.total_rows ?? 0}`,
             j.error_count ?? 0,
-            <button onClick={() => act(() => refresh(j.id))}>Результат</button>,
+            <button
+              disabled={busy}
+              onClick={(event) => void showResult(j.id, event.currentTarget)}
+            >
+              Результат
+            </button>,
           ])}
         />
         <Pager offset={offset} total={jobs.data?.total || 0} onChange={O} />
       </State>
-      {selected && (
-        <section>
-          <h2>Результат импорта</h2>
-          <p>
-            Файл: {selected.filename}; тип: {importType(selected.file_type)};
-            состояние: {importStatus(selected.status)}.
-          </p>
-          <p>
-            Обработано: {selected.processed_rows ?? 0} /{" "}
-            {selected.total_rows ?? 0}; импортировано:{" "}
-            {selected.imported_rows ?? 0}; дубликатов:{" "}
-            {selected.duplicate_rows ?? 0}; ошибок: {selected.error_count ?? 0}.
-          </p>
-          {selected.failure_reason && (
-            <p role="alert">{selected.failure_reason}</p>
-          )}
-          <h3>Ошибки</h3>
-          <State {...errors}>
-            <Table
-              headers={[
-                "Строка",
-                "Идентификатор",
-                "Код",
-                "Описание",
-                "Конфликтующая запись",
-              ]}
-              rows={(errors.data?.items || []).map((row) => [
-                row.row_number,
-                row.external_id || "—",
-                row.code,
-                row.message,
-                row.conflicting_external_id || "—",
-              ])}
-            />
-            <Pager
-              offset={errorOffset}
-              total={errors.data?.total || 0}
-              onChange={EO}
-            />
-          </State>
-          <button onClick={() => act(() => api.exportErrors(selected.id))}>
-            Скачать ошибки Excel
-          </button>
-        </section>
-      )}
+      <dialog
+        ref={dialog}
+        className="workspace-dialog workspace-dialog--wide"
+        aria-labelledby="import-result-title"
+        onClose={() => {
+          ++request.current;
+          S(null);
+          RL(false);
+          RE("");
+          const trigger = returnFocus.current;
+          (trigger?.isConnected ? trigger : uploadButton.current)?.focus();
+        }}
+      >
+        <h2 id="import-result-title">Результат импорта</h2>
+        <button type="button" onClick={() => dialog.current?.close()}>
+          Закрыть
+        </button>
+        {resultLoading && <p role="status">Загрузка…</p>}
+        <ErrorText value={resultError} />
+        {selected && (
+          <section>
+            <p>
+              Файл: {selected.filename}; тип: {importType(selected.file_type)};
+              состояние: {importStatus(selected.status)}.
+            </p>
+            <p>
+              Обработано: {selected.processed_rows ?? 0} /{" "}
+              {selected.total_rows ?? 0}; импортировано:{" "}
+              {selected.imported_rows ?? 0}; дубликатов:{" "}
+              {selected.duplicate_rows ?? 0}; ошибок: {selected.error_count ?? 0}.
+            </p>
+            {selected.failure_reason && (
+              <p role="alert">{selected.failure_reason}</p>
+            )}
+            <h3>Ошибки</h3>
+            <State {...errors}>
+              <Table
+                headers={[
+                  "Строка",
+                  "Идентификатор",
+                  "Код",
+                  "Описание",
+                  "Конфликтующая запись",
+                ]}
+                rows={(errors.data?.items || []).map((row) => [
+                  row.row_number,
+                  row.external_id || "—",
+                  row.code,
+                  row.message,
+                  row.conflicting_external_id || "—",
+                ])}
+              />
+              <Pager
+                offset={errorOffset}
+                total={errors.data?.total || 0}
+                onChange={EO}
+              />
+            </State>
+            <button type="button" onClick={() => {
+              RE("");
+              const sequence = request.current;
+              void api.exportErrors(selected.id).catch((e) => {
+                if (request.current === sequence) RE(message(e));
+              });
+            }}>
+              Скачать ошибки Excel
+            </button>
+          </section>
+        )}
+      </dialog>
     </>
   );
 }

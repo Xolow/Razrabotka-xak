@@ -1,314 +1,338 @@
 "use client";
-import { registrationStatus } from "@/components/status";
-import { DateField } from "@/components/date-field";
-import { useState } from "react";
+
+import * as Popover from "@radix-ui/react-popover";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api/analytics";
+import { ErrorText, message, State, useLoad } from "@/components/common";
+import { DateField } from "@/components/date-field";
 import type { Report } from "@/types";
 import {
-  useLoad,
-  State,
-  Pager,
-  Table,
-  ErrorText,
-  message,
-} from "@/components/common";
+  DashboardBoard,
+  dashboardColumns,
+  dashboardMaxHeight,
+  type DashboardItem,
+} from "./dashboard-board";
+import {
+  ChartWidget,
+  DetailWidget,
+  EventPickerWidget,
+  MetricWidget,
+  ReportTableWidget,
+} from "./widget-content";
 import styles from "./analytics.module.css";
-const percent = (value: number | null | undefined) =>
-  value == null ? "—" : `${value.toLocaleString("ru-RU")}%`;
-const width = (value: number | null | undefined) =>
-  `${Math.min(100, Math.max(0, value ?? 0))}%`;
+
+const catalog = [
+  { id: "event-count", title: "Всего мероприятий", width: 3, minWidth: 3, minHeight: 136 },
+  { id: "capacity", title: "Всего мест", width: 3, minWidth: 3, minHeight: 136 },
+  { id: "occupied", title: "Занято мест", width: 3, minWidth: 3, minHeight: 136 },
+  { id: "visits", title: "Посещения", width: 3, minWidth: 3, minHeight: 136 },
+  { id: "chart", title: "Заполненность и посещаемость", width: 7, minWidth: 4, minHeight: 235 },
+  { id: "picker", title: "Выберите мероприятие", width: 5, minWidth: 4, minHeight: 230 },
+  { id: "events", title: "Мероприятия", width: 12, minWidth: 4, minHeight: 250 },
+  { id: "attendance", title: "Посещаемость прошедших мероприятий", width: 12, minWidth: 4, minHeight: 250 },
+  { id: "report", title: "Отчёт о мероприятии", width: 12, minWidth: 4, minHeight: 250 },
+] as const;
+
+type WidgetId = (typeof catalog)[number]["id"];
+type Placement = DashboardItem<WidgetId>;
+const defaultLayout: Placement[] = catalog
+  .filter((widget) => widget.id !== "report")
+  .map(({ id, width }) => ({ id, width }));
+const storageKey = "studentclub.analytics.layout.v1";
+
+function readLayout(): Placement[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+    if (!Array.isArray(saved)) return defaultLayout;
+
+    const layout: Placement[] = [];
+    const seen = new Set<WidgetId>();
+    for (const item of saved) {
+      if (item === null || typeof item !== "object") continue;
+      const widget = catalog.find(({ id }) => id === item.id);
+      if (!widget || seen.has(widget.id)) continue;
+
+      const width =
+        typeof item.width === "number" && Number.isFinite(item.width)
+          ? Math.max(widget.minWidth, Math.min(dashboardColumns, Math.round(item.width)))
+          : widget.width;
+      const height =
+        typeof item.height === "number" && Number.isFinite(item.height)
+          ? Math.max(widget.minHeight, Math.min(dashboardMaxHeight, Math.round(item.height)))
+          : undefined;
+      layout.push({ id: widget.id, width, height });
+      seen.add(widget.id);
+    }
+    return saved.length && !layout.length ? defaultLayout : layout;
+  } catch {
+    return defaultLayout;
+  }
+}
+
 export default function Analytics() {
-  const [offset, setOffset] = useState(0);
+  const [layout, setLayout] = useState<Placement[] | null>(null);
+  const [showCatalog, setShowCatalog] = useState(false);
   const [asOf, setAsOf] = useState("");
-  const [attendanceOffset, setAttendanceOffset] = useState(0);
-  const [detail, setDetail] = useState<Report | null>(null);
+  const [dateInvalid, setDateInvalid] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [expanded, setExpanded] = useState(false);
-  const events = useLoad(() => api.events(offset, asOf), [offset, asOf]);
-  const attendance = useLoad(
-    () => api.attendance(asOf, attendanceOffset),
-    [asOf, attendanceOffset],
-  );
-  const items = events.data?.items || [];
-  const filtered = items.filter((item) =>
-    item.title
-      .toLocaleLowerCase("ru-RU")
-      .includes(filter.trim().toLocaleLowerCase("ru-RU")),
-  );
-  const selected =
-    filtered.find((item) => item.id === selectedId) || filtered[0];
-  const sum = (field: "capacity" | "occupied_places" | "attended") =>
-    items.reduce((total, item) => total + item[field], 0);
-  async function act(fn: () => Promise<unknown>) {
+  const [reportId, setReportId] = useState("");
+  const reportTarget = useRef<HTMLDivElement>(null);
+  const catalogButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setLayout(readLayout());
+  }, []);
+
+  useEffect(() => {
+    if (!layout) return;
     try {
-      setError("");
-      await fn();
-    } catch (e) {
-      setError(message(e));
+      localStorage.setItem(storageKey, JSON.stringify(layout));
+    } catch {
+      // The dashboard remains editable when browser storage is unavailable.
+    }
+  }, [layout]);
+
+  const events = useLoad(() => api.events(asOf), [asOf]);
+  const attendance = useLoad(() => api.attendance(asOf), [asOf]);
+  const report = useLoad(
+    async () => reportId ? { asOf, value: await api.event(reportId, asOf) } : null,
+    [reportId, asOf],
+  );
+  const placements = layout ?? defaultLayout;
+  const items = events.data ?? [];
+  const query = filter.trim().toLocaleLowerCase("ru-RU");
+  const filtered = items.filter(({ title, external_id }) =>
+    [title, external_id].some((value) => value?.toLocaleLowerCase("ru-RU").includes(query)),
+  );
+  const pickerVisible = placements.some(({ id }) => id === "picker");
+  const reportVisible = placements.some(({ id }) => id === "report");
+  const candidates = pickerVisible ? filtered : items;
+  const selected = candidates.find(({ id }) => id === selectedId) ?? candidates[0];
+  const currentReport = report.data?.asOf === asOf && report.data.value.id === reportId
+    ? report.data.value
+    : null;
+  const availableWidgets = catalog.filter(
+    (widget) => !placements.some(({ id }) => id === widget.id),
+  );
+
+  useEffect(() => {
+    if (reportId && reportVisible) reportTarget.current?.scrollIntoView({ block: "nearest" });
+  }, [reportId, reportVisible]);
+
+  function addWidget(id: WidgetId) {
+    const widget = catalog.find((entry) => entry.id === id);
+    if (!widget) return;
+    setLayout((current) => {
+      const widgets = current ?? defaultLayout;
+      return widgets.some((item) => item.id === id)
+        ? widgets
+        : [...widgets, { id, width: widget.width }];
+    });
+  }
+
+  function resizeWidget(id: WidgetId, size: Pick<Placement, "width" | "height">) {
+    setLayout((current) =>
+      (current ?? defaultLayout).map((item) => item.id === id ? { ...item, ...size } : item),
+    );
+  }
+
+  function moveWidget(id: WidgetId, target: WidgetId) {
+    setLayout((current) => {
+      const widgets = current ?? defaultLayout;
+      const from = widgets.findIndex((item) => item.id === id);
+      const to = widgets.findIndex((item) => item.id === target);
+      if (from === -1 || to === -1 || from === to) return widgets;
+
+      const next = Array.from(widgets);
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
+      return next;
+    });
+  }
+
+  function removeWidget(id: WidgetId) {
+    catalogButton.current?.focus({ preventScroll: true });
+    setLayout((current) => (current ?? defaultLayout).filter((item) => item.id !== id));
+  }
+
+  function openReport(id: string) {
+    setReportId(id);
+    addWidget("report");
+    if (id === reportId) reportTarget.current?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function exportReport(id = "") {
+    if (dateInvalid || exporting) return;
+    setError("");
+    setExporting(true);
+    try {
+      await api.exportReport(id, asOf);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setExporting(false);
     }
   }
-  function rows(reports: Report[]) {
-    return reports.map((report) => [
-      report.title,
-      report.event_datetime,
-      report.capacity,
-      report.occupied_places,
-      report.available_places,
-      report.attended,
-      report.cancelled,
-      <button
-        key={report.id}
-        onClick={() =>
-          act(async () => setDetail(await api.event(report.id, asOf)))
-        }
-      >
-        Отчёт
-      </button>,
-    ]);
+
+  function fromEvents(content: ReactNode) {
+    return <State {...events}>{content}</State>;
   }
-  const headers = [
-    "Название",
-    "Дата",
-    "Вместимость",
-    "Занято",
-    "Свободно",
-    "Посещения",
-    "Отмены",
-    "",
-  ];
+
+  function sum(field: "capacity" | "occupied_places" | "available_places" | "attended" | "cancelled" | "active_registrations") {
+    return items.reduce((total, item) => total + (item[field] ?? 0), 0);
+  }
+
+  function renderWidget(id: WidgetId, { height }: Pick<Placement, "height">) {
+    switch (id) {
+      case "event-count":
+        return fromEvents(
+          <MetricWidget
+            value={items.length}
+            caption="Всего в списке"
+            details={[
+              {
+                label: "С доступными местами",
+                value: items.filter((event) => (event.available_places ?? 0) > 0).length,
+              },
+              {
+                label: "С подтверждёнными посещениями",
+                value: items.filter((event) => event.attended > 0).length,
+              },
+            ]}
+          />,
+        );
+      case "capacity":
+        return fromEvents(
+          <MetricWidget
+            value={sum("capacity")}
+            caption="Вместимость мероприятий"
+            details={[
+              { label: "Занятые места", value: sum("occupied_places") },
+              { label: "Свободные места", value: sum("available_places") },
+            ]}
+          />,
+        );
+      case "occupied":
+        return fromEvents(
+          <MetricWidget
+            value={sum("occupied_places")}
+            caption="По всем мероприятиям"
+            details={[
+              { label: "Активные регистрации", value: sum("active_registrations") },
+              { label: "Отменённые регистрации", value: sum("cancelled") },
+            ]}
+          />,
+        );
+      case "visits":
+        return fromEvents(
+          <MetricWidget
+            value={sum("attended")}
+            caption="Подтверждено"
+            details={[
+              { label: "Мероприятия с посещениями", value: items.filter((event) => event.attended > 0).length },
+            ]}
+          />,
+        );
+      case "chart":
+        return fromEvents(<ChartWidget selected={selected} hasFilter={pickerVisible && !!query} />);
+      case "picker":
+        return fromEvents(
+          <EventPickerWidget
+            filter={filter}
+            onFilter={setFilter}
+            items={filtered}
+            height={height}
+            selectedId={selected?.id}
+            onSelect={setSelectedId}
+          />,
+        );
+      case "events":
+        return fromEvents(
+          <ReportTableWidget reports={items} height={height} onReport={openReport} />,
+        );
+      case "attendance":
+        return (
+          <State {...attendance}>
+            <ReportTableWidget
+              reports={attendance.data ?? []}
+              height={height}
+              onReport={openReport}
+            />
+          </State>
+        );
+      case "report":
+        return (
+          <div ref={reportTarget}>
+            {reportId && report.loading && <p role="status">Загрузка отчёта…</p>}
+            <ErrorText value={reportId ? report.error : ""} />
+            <DetailWidget
+              report={currentReport}
+              selectedId={reportId}
+              items={items}
+              onReport={openReport}
+              exportDisabled={dateInvalid || exporting}
+              onExport={() => {
+                if (currentReport) void exportReport(currentReport.id);
+              }}
+            />
+          </div>
+        );
+    }
+  }
+
   return (
     <div className={styles.page}>
       <header className={styles.header}>
-        <div>
-          <h1>Аналитика</h1>
-          <p>
-            Текущие регистрации и посещения. Дата определяет, какие мероприятия
-            считаются прошедшими.
-          </p>
-        </div>
+        <h1>Аналитика</h1>
         <div className={styles.actions}>
           <DateField
             label="На дату"
             value={asOf}
-            onChange={(date) => {
-              setAsOf(date);
-              setOffset(0);
-              setAttendanceOffset(0);
-              setDetail(null);
-            }}
+            onChange={setAsOf}
+            onInvalidChange={setDateInvalid}
           />
-          <button
-            className={styles.primary}
-            onClick={() => act(() => api.exportReport("", asOf))}
-          >
-            Экспорт Excel ↗
+          <button type="button" disabled={dateInvalid || exporting} onClick={() => void exportReport()}>
+            Экспорт Excel
           </button>
+          <Popover.Root open={showCatalog} onOpenChange={setShowCatalog}>
+            <Popover.Trigger ref={catalogButton} className={styles.primary} type="button" disabled={!layout}>
+              Добавить виджет <span aria-hidden="true">▾</span>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content className={styles.catalog} align="end" sideOffset={8} collisionPadding={12} aria-label="Доступные виджеты">
+                {availableWidgets.length ? availableWidgets.map(({ id, title }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      addWidget(id);
+                      setShowCatalog(false);
+                    }}
+                  >
+                    {title}
+                  </button>
+                )) : <p>Все виджеты добавлены.</p>}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
       </header>
       <ErrorText value={error} />
-      <State {...events}>
-        <div className={styles.summaryHeading}>
-          <span>ОБЗОР</span>
-          <span>
-            Текущая страница · {items.length} из {events.data?.total || 0}{" "}
-            мероприятий
-          </span>
-        </div>
-        <div className={styles.metrics}>
-          <div>
-            <span>Мероприятия</span>
-            <strong>{items.length}</strong>
-            <small>на текущей странице</small>
-          </div>
-          <div>
-            <span>Всего мест</span>
-            <strong>{sum("capacity")}</strong>
-            <small>вместимость мероприятий</small>
-          </div>
-          <div>
-            <span>Занято мест</span>
-            <strong>{sum("occupied_places")}</strong>
-            <small>текущие регистрации</small>
-          </div>
-          <div>
-            <span>Посещения</span>
-            <strong>{sum("attended")}</strong>
-            <small>подтверждено</small>
-          </div>
-        </div>
-        <div
-          className={`${styles.visualGrid} ${expanded ? styles.expanded : ""}`}
-        >
-          <section className={styles.chart} aria-labelledby="chart-title">
-            <div className={styles.cardHead}>
-              <div>
-                <span className={styles.eyebrow}>ПОКАЗАТЕЛИ МЕРОПРИЯТИЯ</span>
-                <h2 id="chart-title">Заполненность и посещаемость</h2>
-              </div>
-              <button
-                aria-expanded={expanded}
-                onClick={() => setExpanded(!expanded)}
-              >
-                {expanded ? "Свернуть ↙" : "На всю ширину ↗"}
-              </button>
-            </div>
-            {selected ? (
-              <>
-                <p className={styles.chartTitle}>{selected.title}</p>
-                <p className={styles.muted}>{selected.event_datetime}</p>
-                <div className={styles.barGroup}>
-                  <div className={styles.barLabel}>
-                    <span>
-                      Заполненность <small>· занято / вместимость</small>
-                    </span>
-                    <strong>{percent(selected.occupancy_rate)}</strong>
-                  </div>
-                  <div className={styles.track}>
-                    <div
-                      className={styles.blueBar}
-                      style={{ width: width(selected.occupancy_rate) }}
-                    />
-                  </div>
-                  <p>
-                    {selected.occupied_places} из {selected.capacity} мест
-                  </p>
-                </div>
-                <div className={styles.barGroup}>
-                  <div className={styles.barLabel}>
-                    <span>
-                      Посещаемость <small>· посещения / занято</small>
-                    </span>
-                    <strong>{percent(selected.attendance_rate)}</strong>
-                  </div>
-                  <div className={styles.track}>
-                    <div
-                      className={styles.lightBar}
-                      style={{ width: width(selected.attendance_rate) }}
-                    />
-                  </div>
-                  <p>
-                    {selected.attendance_rate == null
-                      ? "Данные о посещаемости недоступны"
-                      : `${selected.attended} посещений`}
-                  </p>
-                </div>
-              </>
-            ) : (
-              <p className={styles.empty}>
-                {filter
-                  ? "Мероприятия по запросу не найдены."
-                  : "Нет мероприятий для отображения."}
-              </p>
-            )}
-          </section>
-          <section className={styles.picker} aria-labelledby="picker-title">
-            <div className={styles.cardHead}>
-              <div>
-                <span className={styles.eyebrow}>ВЫБОР ДЛЯ ГРАФИКА</span>
-                <h2 id="picker-title">Выберите мероприятие</h2>
-              </div>
-              <span className={styles.count}>{filtered.length}</span>
-            </div>
-            <label className={styles.search}>
-              Поиск на текущей странице
-              <input
-                type="search"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Название мероприятия"
-              />
-            </label>
-            <div className={styles.eventList}>
-              {filtered.map((item) => (
-                <button
-                  key={item.id}
-                  className={styles.eventChoice}
-                  aria-pressed={selected?.id === item.id}
-                  onClick={() => setSelectedId(item.id)}
-                >
-                  <span>
-                    {item.title}
-                    <small>{item.event_datetime}</small>
-                  </span>
-                  <span>↗</span>
-                </button>
-              ))}
-            </div>
-            {!filtered.length && (
-              <p className={styles.empty}>Нет мероприятий.</p>
-            )}
-          </section>
-        </div>
-      </State>
-      <section className={styles.tableSection}>
-        <div className={styles.sectionHead}>
-          <div>
-            <span className={styles.eyebrow}>ПОЛНЫЙ СПИСОК</span>
-            <h2>Мероприятия</h2>
-          </div>
-          <p>Подробные данные и отчёты</p>
-        </div>
-        <State {...events}>
-          <Table headers={headers} rows={rows(items)} />
-          <Pager
-            offset={offset}
-            total={events.data?.total || 0}
-            onChange={setOffset}
-          />
-        </State>
-      </section>
-      <section className={styles.tableSection}>
-        <div className={styles.sectionHead}>
-          <div>
-            <span className={styles.eyebrow}>ИСТОРИЯ</span>
-            <h2>Посещаемость прошедших мероприятий</h2>
-          </div>
-        </div>
-        <State {...attendance}>
-          <Table headers={headers} rows={rows(attendance.data?.items || [])} />
-          <Pager
-            offset={attendanceOffset}
-            total={attendance.data?.total || 0}
-            onChange={setAttendanceOffset}
-          />
-        </State>
-      </section>
-      {detail && (
-        <section className={styles.tableSection}>
-          <h2>Отчёт: {detail.title}</h2>
-          <p>
-            Действующие регистрации: {detail.active_registrations}; посещения:{" "}
-            {detail.attended}; отмены: {detail.cancelled}; неподтверждённая
-            посещаемость: {detail.unconfirmed_attendance ?? "—"}
-          </p>
-          <p>
-            Заполненность: {percent(detail.occupancy_rate)}; посещаемость:{" "}
-            {percent(detail.attendance_rate)}
-          </p>
-          <button onClick={() => act(() => api.exportReport(detail.id, asOf))}>
-            Экспорт мероприятия Excel
-          </button>
-          <h3>Участники</h3>
-          <Table
-            headers={["Студент", "Группа", "Статус"]}
-            rows={(detail.participants || []).map((p) => [
-              p.full_name || p.student_id,
-              p.group_name || "—",
-              registrationStatus(p.status),
-            ])}
-          />
-          <h3>Посещение не подтверждено</h3>
-          <Table
-            headers={["Студент", "Группа", "Статус"]}
-            rows={(detail.unconfirmed_participants || []).map((p) => [
-              p.full_name || p.student_id,
-              p.group_name || "—",
-              registrationStatus(p.status),
-            ])}
-          />
-        </section>
+      {layout?.length === 0 && (
+        <p className={styles.empty}>Дашборд пуст. Выберите карточки в меню «Добавить виджет».</p>
+      )}
+      {layout && (
+        <DashboardBoard
+          catalog={catalog}
+          layout={layout}
+          onResize={resizeWidget}
+          onMove={moveWidget}
+          onRemove={removeWidget}
+          renderWidget={renderWidget}
+        />
       )}
     </div>
   );
