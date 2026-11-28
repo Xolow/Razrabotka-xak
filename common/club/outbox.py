@@ -115,7 +115,8 @@ async def run_outbox(settings: Settings, database: Database) -> None:
                 channel = await connection.channel(publisher_confirms=True)
                 exchange, _ = await declare_events(channel)
                 backoff = 1
-                while not connection.is_closed:
+                # aio-pika leaves is_closed false on a broker-initiated disconnect.
+                while connection.connected.is_set() and not channel.is_closed:
                     if not await dispatch_next(database, exchange):
                         await asyncio.sleep(0.4)
         except (
