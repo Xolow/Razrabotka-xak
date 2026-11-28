@@ -1,5 +1,6 @@
 "use client";
 import { registrationStatus } from "@/components/status";
+import { DateField } from "@/components/date-field";
 import { useState } from "react";
 import * as api from "@/api/analytics";
 import type { Report } from "@/types";
@@ -47,18 +48,15 @@ export default function Analytics() {
   return (
     <>
       <h1>Аналитика</h1>
-      <label>
-        На дату{" "}
-        <input
-          type="date"
-          value={asOf}
-          onChange={(e) => {
-            A(e.target.value);
-            O(0);
-            AO(0);
-          }}
-        />
-      </label>
+      <DateField
+        label="На дату"
+        value={asOf}
+        onChange={(date) => {
+          A(date);
+          O(0);
+          AO(0);
+        }}
+      />
       <button onClick={() => act(() => api.exportReport("", asOf))}>
         Экспорт Excel
       </button>

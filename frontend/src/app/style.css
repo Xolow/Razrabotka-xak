@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@daypicker/react/style.css";
 
 @font-face {
   font-family: 'Manrope';
@@ -129,20 +130,20 @@ button:not(:disabled) {
   font-size: 14px;
 }
 
-.workspace > :is(label, .select-field) {
+.workspace > :is(label, .select-field, .date-field) {
   display: inline-grid;
   width: min(100%, 18rem);
   margin: 0 12px 16px 0;
   vertical-align: bottom;
 }
 
-.workspace > :is(label, .select-field) + button {
+.workspace > :is(label, .select-field, .date-field) + button {
   margin-bottom: 16px;
   vertical-align: bottom;
 }
 
 @media (max-width: 767.98px) {
-  .workspace > :is(label, .select-field) { width: 100%; margin-right: 0; }
+  .workspace > :is(label, .select-field, .date-field) { width: 100%; margin-right: 0; }
 }
 
 .workspace > section, .workspace form, .table-frame {
@@ -224,10 +225,116 @@ button:not(:disabled) {
   background: #2a2d36;
 }
 
-.select-field {
+:is(.select-field, .date-field) {
   display: grid;
   min-width: 0;
   gap: 6px;
+}
+
+.date-control {
+  position: relative;
+}
+
+.workspace .date-control input {
+  padding-inline-end: 52px;
+}
+
+.workspace .date-control:has(.date-trigger[data-state="open"]) input {
+  border-color: #0066ff;
+}
+
+.workspace .date-control input[aria-invalid="true"] {
+  border-color: #fca5a5;
+}
+
+.workspace .date-trigger {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  display: grid;
+  width: 44px;
+  place-items: center;
+  padding: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: #ffffffa6;
+}
+
+.workspace .date-trigger[data-state="open"] {
+  color: #4d9fff;
+}
+
+.date-field-error {
+  color: #fca5a5;
+  font-size: 13px;
+}
+
+.calendar-popover {
+  z-index: 60;
+  max-width: calc(100vw - 24px);
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid #ffffff1a;
+  border-radius: 16px;
+  background: #1a1c22;
+  box-shadow: 0 8px 24px #0006;
+  color: #fff;
+}
+
+.calendar-popover .rdp-root {
+  --rdp-accent-color: #4d9fff;
+  --rdp-accent-background-color: #0066ff33;
+  --rdp-day-width: min(44px, calc((100vw - 50px) / 7));
+  --rdp-day-height: 44px;
+  --rdp-day_button-width: var(--rdp-day-width);
+  --rdp-day_button-height: 44px;
+  --rdp-day_button-border-radius: 10px;
+  --rdp-selected-border: 0;
+  --rdp-nav_button-width: 44px;
+  --rdp-nav_button-height: 44px;
+  --rdp-nav-height: 44px;
+}
+
+.calendar-popover .rdp-month_caption {
+  padding-inline-start: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.calendar-popover .rdp-weekday {
+  color: #ffffffa6;
+  text-transform: capitalize;
+}
+
+.calendar-popover .rdp-day_button:hover:not(:disabled),
+.calendar-popover .rdp-button_previous:hover:not(:disabled),
+.calendar-popover .rdp-button_next:hover:not(:disabled),
+.calendar-actions button:hover {
+  border-radius: 10px;
+  background: #ffffff12;
+}
+
+.calendar-popover .rdp-selected .rdp-day_button {
+  background: #0066ff;
+  color: #fff;
+}
+
+.calendar-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #ffffff12;
+}
+
+.calendar-actions button {
+  min-height: 44px;
+  padding: 0 12px;
+  color: #4d9fff;
+  font-size: 14px;
 }
 
 .workspace .select-trigger {
