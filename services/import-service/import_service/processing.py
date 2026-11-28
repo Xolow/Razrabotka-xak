@@ -11,6 +11,7 @@ from .workbook import FileType, Issue, Row, canon_text
 MESSAGES = {
     "DUPLICATE_REGISTRATION": "У студента уже есть действующая регистрация на это мероприятие",
     "EVENT_FULL": "Свободных мест нет",
+    "ATTENDANCE_CLOSED": "Учёт посещаемости мероприятия закрыт",
     "STUDENT_NOT_FOUND": "Студент не найден. Сначала импортируйте студентов",
     "EVENT_NOT_FOUND": "Мероприятие не найдено. Сначала импортируйте мероприятия",
     "EXTERNAL_ID_CONFLICT": "Запись с этим идентификатором уже существует с другими данными",
@@ -216,10 +217,12 @@ class Preview:
         saved = await self.api.by_external("registrations", registration_id)
         if saved is not None:
             return self._existing(row, data, saved)
+        event = await self.api.by_external("events", row.values["event_external_id"])
+        if event.get("attendance_closed_at") is not None:
+            return rejected(row, "ATTENDANCE_CLOSED")
         if data["status"] == "CANCELLED":
             self.accepted[registration_id] = data
             return RowResult("valid")
-        event = await self.api.by_external("events", row.values["event_external_id"])
         event_id = data["event_id"]
         if event_id not in self.events:
             items = await self.api.registration_snapshot(event_id)

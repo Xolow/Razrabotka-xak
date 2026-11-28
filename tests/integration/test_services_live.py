@@ -75,7 +75,7 @@ async def test_analytics_reaches_consistent_report_and_worker_exports(api):
                     "title": f"Тест {tag}",
                     "location": "Учебная аудитория",
                     "organizer": "Тест",
-                    "event_datetime": "2030-08-01T14:00:00Z",
+                    "event_datetime": "2020-08-01T14:00:00Z",
                     "capacity": 2,
                 },
             )
@@ -99,22 +99,22 @@ async def test_analytics_reaches_consistent_report_and_worker_exports(api):
     url = f"/api/v1/analytics/events/{event['id']}"
 
     pending = await wait_for(
-        lambda: api.get(url, params={"as_of": "2030-08-02"}),
+        lambda: api.get(url, params={"as_of": "2020-08-02"}),
         lambda response: (
             response.status_code == 200 and response.json()["unconfirmed_attendance"] == 1
         ),
     )
     assert pending.json()["unconfirmed_participants"][0]["full_name"] == "Тестовый участник"
-    future = (await api.get(url, params={"as_of": "2030-07-31"})).raise_for_status().json()
+    future = (await api.get(url, params={"as_of": "2020-07-31"})).raise_for_status().json()
     assert future["unconfirmed_attendance"] is None and future["attendance_rate"] is None
     (await api.post(f"/api/v1/registrations/{registration['id']}/attend")).raise_for_status()
     report = await wait_for(
-        lambda: api.get(url, params={"as_of": "2030-08-02"}),
+        lambda: api.get(url, params={"as_of": "2020-08-02"}),
         lambda response: response.status_code == 200 and response.json()["attendance_rate"] == 100,
     )
     assert report.json()["occupied_places"] == 1
 
-    query = {"event_id": event["id"], "as_of": "2030-08-02"}
+    query = {"event_id": event["id"], "as_of": "2020-08-02"}
     direct = await api.get("/api/v1/analytics/export", params=query)
     sheet = load_workbook(BytesIO(direct.raise_for_status().content)).active
     assert sheet["F2"].value == 1

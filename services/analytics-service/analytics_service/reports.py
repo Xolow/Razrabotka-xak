@@ -38,7 +38,8 @@ def event_statistics(
     event: EventState, registered: int, attended: int, cancelled: int, as_of: datetime
 ) -> EventReport:
     occupied = registered + attended
-    past = event.event_datetime < as_of
+    past = event.event_datetime <= as_of
+    closed = past and event.attendance_closed_at is not None and event.attendance_closed_at <= as_of
     return EventReport(
         **event.model_dump(),
         occupied_places=occupied,
@@ -48,7 +49,8 @@ def event_statistics(
         cancelled=cancelled,
         occupancy_rate=round(100 * occupied / event.capacity, 2),
         attendance_rate=round(100 * attended / occupied, 2) if past and occupied else None,
-        unconfirmed_attendance=registered if past else None,
+        unconfirmed_attendance=(0 if closed else registered) if past else None,
+        no_show=registered if closed else None,
     )
 
 
@@ -110,7 +112,7 @@ async def list_reports(
     offset: int,
     past_only: bool = False,
 ) -> tuple[list[EventReport], int]:
-    predicate = [Event.event_datetime < as_of] if past_only else []
+    predicate = [Event.event_datetime <= as_of] if past_only else []
     query = report_query().where(*predicate).order_by(Event.event_datetime, Event.id)
     async with database.sessions() as session:
         rows = (await session.execute(query.limit(limit).offset(offset))).all()
@@ -162,6 +164,12 @@ async def event_detail(
                 .order_by(Registration.id)
             )
         )
+    return await with_participants(settings, client, summary, registrations)
+
+
+async def with_participants(
+    settings: Settings, client: httpx.AsyncClient, summary: EventReport, registrations
+) -> EventDetail:
     names = await student_names(
         settings, client, sorted({str(row.student_id) for row in registrations})
     )
@@ -180,8 +188,12 @@ async def event_detail(
         if summary.unconfirmed_attendance
         else []
     )
+    no_show = [row for row in participants if row.status == "REGISTERED"] if summary.no_show else []
     return EventDetail(
-        **summary.model_dump(), participants=participants, unconfirmed_participants=unconfirmed
+        **summary.model_dump(),
+        participants=participants,
+        unconfirmed_participants=unconfirmed,
+        no_show_participants=no_show,
     )
 
 
@@ -210,6 +222,9 @@ def workbook(reports: list[EventReport], timezone: str, detail: EventDetail | No
             "Заполненность, %",
             "Посещаемость, %",
             "Посещение не подтверждено",
+            "Не явились",
+            "Состояние на дату",
+            "Регистрации с неизвестным статусом",
         ],
     )
     for event in reports:
@@ -227,6 +242,9 @@ def workbook(reports: list[EventReport], timezone: str, detail: EventDetail | No
                 event.occupancy_rate,
                 event.attendance_rate,
                 event.unconfirmed_attendance,
+                event.no_show,
+                event.history_at.isoformat() if event.history_at else None,
+                event.unknown_registrations,
             ],
         )
     sheet.freeze_panes = "A2"
@@ -235,6 +253,7 @@ def workbook(reports: list[EventReport], timezone: str, detail: EventDetail | No
         for name, rows in [
             ("Участники", detail.participants),
             ("Неподтверждённые посещения", detail.unconfirmed_participants),
+            ("Неявки", detail.no_show_participants),
         ]:
             people = book.create_sheet(name)
             excel_row(people, ["Регистрация", "Студент", "Группа", "Статус"])

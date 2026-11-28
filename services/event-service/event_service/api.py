@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from event_service.events import (
+    attendance_history,
     create_event,
     event_availability,
     event_detail,
@@ -18,6 +19,7 @@ from event_service.events import (
     events_with_occupancy,
     get_event,
     list_events,
+    set_attendance_closed,
     update_event,
 )
 from event_service.models import Event, Registration, Status
@@ -30,6 +32,8 @@ from event_service.registrations import (
     list_registrations,
 )
 from event_service.schemas import (
+    AttendanceChange,
+    AttendanceHistoryRecord,
     Availability,
     EventCreate,
     EventImport,
@@ -42,6 +46,7 @@ from event_service.schemas import (
     RegistrationCreate,
     RegistrationImport,
     RegistrationRecord,
+    UndoAttendance,
 )
 
 events = APIRouter(prefix="/api/v1/events", tags=["events"], dependencies=[Depends(organizer)])
@@ -104,6 +109,29 @@ async def availability(event_id: UUID, db: Db) -> Availability:
     return await event_availability(db, event_id)
 
 
+@events.post("/{event_id}/attendance/close", response_model=EventRecord)
+async def event_attendance_close(
+    event_id: UUID, db: Db, actor: Organizer, data: AttendanceChange | None = None
+) -> EventRecord:
+    return await set_attendance_closed(
+        db, event_id, closed=True, actor=actor, reason=data.reason if data else None
+    )
+
+
+@events.post("/{event_id}/attendance/reopen", response_model=EventRecord)
+async def event_attendance_reopen(
+    event_id: UUID, db: Db, actor: Organizer, data: AttendanceChange | None = None
+) -> EventRecord:
+    return await set_attendance_closed(
+        db, event_id, closed=False, actor=actor, reason=data.reason if data else None
+    )
+
+
+@events.get("/{event_id}/attendance/history", response_model=list[AttendanceHistoryRecord])
+async def event_attendance_history(event_id: UUID, db: Db) -> list[AttendanceHistoryRecord]:
+    return await attendance_history(db, event_id)
+
+
 @events.get("/{event_id}/participants", response_model=Page[RegistrationRecord])
 async def event_participants(
     event_id: UUID,
@@ -163,6 +191,13 @@ async def registration_cancel(registration_id: UUID, db: Db, actor: Organizer) -
 @registrations.post("/{registration_id}/attend", response_model=RegistrationRecord)
 async def registration_attend(registration_id: UUID, db: Db, actor: Organizer) -> Registration:
     return await change_status(db, registration_id, Status.ATTENDED, actor)
+
+
+@registrations.post("/{registration_id}/undo-attendance", response_model=RegistrationRecord)
+async def registration_undo_attendance(
+    registration_id: UUID, data: UndoAttendance, db: Db, actor: Organizer
+) -> Registration:
+    return await change_status(db, registration_id, Status.REGISTERED, actor, reason=data.reason)
 
 
 @registrations.get("/{registration_id}/history", response_model=list[HistoryRecord])

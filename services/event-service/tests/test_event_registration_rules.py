@@ -1,14 +1,25 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
 from club.web import ApiError
-from event_service.events import event_record, import_fingerprint
+from event_service.events import (
+    ensure_attendance_open,
+    ensure_event_started,
+    event_record,
+    import_fingerprint,
+)
 from event_service.models import Event, Status
 from event_service.registrations import check_transition, create_registration, ensure_student
-from event_service.schemas import EventCreate, EventImport, RegistrationCreate, RegistrationImport
+from event_service.schemas import (
+    EventCreate,
+    EventImport,
+    RegistrationCreate,
+    RegistrationImport,
+    UndoAttendance,
+)
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,6 +68,25 @@ def test_event_record_exposes_remaining_seats():
     row = event_record(event, 2)
     assert row.occupied_places == 2
     assert row.available_places == 1
+    assert row.attendance_closed_at is None
+
+
+def test_attendance_can_begin_at_the_scheduled_start():
+    start = datetime.now(UTC)
+    event = Event(event_datetime=start)
+    with pytest.raises(ApiError) as exc:
+        ensure_event_started(event, start - timedelta(microseconds=1))
+    assert exc.value.code == "EVENT_NOT_STARTED"
+    ensure_event_started(event, start)
+
+
+def test_closed_attendance_blocks_mutations():
+    event = Event(attendance_closed_at=datetime.now(UTC))
+    with pytest.raises(ApiError) as exc:
+        ensure_attendance_open(event)
+    assert exc.value.code == "ATTENDANCE_CLOSED"
+    event.attendance_closed_at = None
+    ensure_attendance_open(event)
 
 
 @pytest.mark.parametrize("status", list(Status))
@@ -81,17 +111,24 @@ def test_import_rejects_cancellation_date_for_active_registration():
 
 
 @pytest.mark.parametrize("current", list(Status))
-@pytest.mark.parametrize("target", [Status.ATTENDED, Status.CANCELLED])
+@pytest.mark.parametrize("target", list(Status))
 def test_status_transitions_are_explicit_and_repeated_actions_are_noops(current, target):
     if current == target:
         assert check_transition(current, target) is False
-    elif current == Status.REGISTERED:
+    elif current == Status.REGISTERED or (current, target) == (Status.ATTENDED, Status.REGISTERED):
         assert check_transition(current, target) is True
     else:
         with pytest.raises(ApiError) as exc:
             check_transition(current, target)
         assert exc.value.status == 409
         assert exc.value.code == "INVALID_STATUS_TRANSITION"
+
+
+@pytest.mark.parametrize("reason", [None, "", " \t\n "])
+def test_undo_attendance_requires_a_nonempty_reason(reason):
+    with pytest.raises(ValidationError):
+        UndoAttendance(reason=reason)
+    assert UndoAttendance(reason=" Исправление отметки ").reason == "Исправление отметки"
 
 
 @pytest.mark.parametrize(

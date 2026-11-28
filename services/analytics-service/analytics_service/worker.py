@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from analytics_service.config import settings
+from analytics_service.historical import historical_detail, historical_list
 from analytics_service.models import ExportJob
 from analytics_service.reports import event_detail, from_row, report_query, workbook
 
@@ -42,7 +43,20 @@ celery_app.conf.update(
 )
 
 
-async def generate(database: Database, as_of: datetime, event_id: UUID | None) -> bytes:
+async def generate(
+    database: Database,
+    as_of: datetime,
+    event_id: UUID | None,
+    *,
+    history_at: datetime | None = None,
+) -> bytes:
+    if history_at is not None:
+        async with httpx.AsyncClient(timeout=settings.request_timeout) as client:
+            if event_id:
+                detail = await historical_detail(settings, client, history_at, event_id)
+                return await asyncio.to_thread(workbook, [detail], settings.club_timezone, detail)
+            reports = await historical_list(settings, client, history_at)
+        return await asyncio.to_thread(workbook, reports, settings.club_timezone)
     if event_id:
         async with httpx.AsyncClient(timeout=settings.request_timeout) as client:
             event = await event_detail(database, settings, client, event_id, as_of)
@@ -61,7 +75,9 @@ async def process(job_id: UUID) -> None:
             if job is None or job.status != "pending":
                 return
             try:
-                job.file = await generate(database, job.as_of, job.event_id)
+                job.file = await generate(
+                    database, job.as_of, job.event_id, history_at=job.history_at
+                )
             except ApiError as error:
                 job.attempts += 1
                 if error.status >= 500 and job.attempts < 4:

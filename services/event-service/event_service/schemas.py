@@ -12,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from event_service.models import Status
+from event_service.models import AttendanceAction, Status
 
 ExternalId = Annotated[
     str,
@@ -84,6 +84,30 @@ class EventRecord(BaseModel):
     updated_at: datetime
     occupied_places: int
     available_places: int
+    attendance_closed_at: datetime | None = None
+
+
+class AttendanceChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: EventText | None = None
+
+
+class AttendanceHistoryRecord(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    event_id: UUID
+    action: AttendanceAction
+    changed_at: datetime
+    actor: str
+    reason: str | None
+
+
+class UndoAttendance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: EventText
 
 
 class RegistrationCreate(BaseModel):
@@ -138,6 +162,7 @@ class HistoryRecord(BaseModel):
     new_status: Status
     changed_at: datetime
     actor: str
+    reason: str | None
 
 
 class EventSnapshot(BaseModel):

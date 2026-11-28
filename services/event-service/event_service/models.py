@@ -13,6 +13,11 @@ class Status(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class AttendanceAction(StrEnum):
+    CLOSED = "CLOSED"
+    REOPENED = "REOPENED"
+
+
 ACTIVE_STATUSES = (Status.REGISTERED, Status.ATTENDED)
 ACTIVE_INDEX_CONDITION = text("status IN ('REGISTERED', 'ATTENDED')")
 status_type = Enum(Status, name="registration_status", native_enum=False, create_constraint=True)
@@ -37,6 +42,25 @@ class Event(Base):
     import_key: Mapped[str | None] = mapped_column(String(150))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    attendance_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AttendanceHistory(Base):
+    __tablename__ = "event_attendance_history"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    event_id: Mapped[UUID] = mapped_column(ForeignKey("events.id", ondelete="RESTRICT"), index=True)
+    action: Mapped[AttendanceAction] = mapped_column(
+        Enum(
+            AttendanceAction,
+            name="event_attendance_action",
+            native_enum=False,
+            create_constraint=True,
+        )
+    )
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(String(300))
+    reason: Mapped[str | None] = mapped_column(String(300))
 
 
 class Registration(Base):
@@ -84,3 +108,4 @@ class RegistrationHistory(Base):
     new_status: Mapped[Status] = mapped_column(status_type)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     actor: Mapped[str] = mapped_column(String(300))
+    reason: Mapped[str | None] = mapped_column(String(300))

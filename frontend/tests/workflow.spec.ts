@@ -32,7 +32,7 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
   const event = await create("events", {
     external_id: `E2E-E-${suffix}`,
     title: `Тестовое мероприятие ${suffix}`,
-    event_datetime: "2030-01-01T12:00:00Z",
+    event_datetime: "2020-01-01T12:00:00Z",
     location: "Тест",
     capacity: 1,
     organizer: "Тест",
@@ -91,6 +91,7 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
     .toBeTruthy();
   await page.reload();
   await page
+    .getByRole("table").first()
     .getByRole("row")
     .filter({ hasText: event.title })
     .getByRole("button", { name: "Отчёт" })

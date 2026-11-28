@@ -132,6 +132,23 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "history_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "History At"
+            }
           }
         ],
         "responses": {
@@ -235,6 +252,23 @@
                 }
               ],
               "title": "As Of"
+            }
+          },
+          {
+            "name": "history_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "History At"
             }
           }
         ],
@@ -353,6 +387,23 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "history_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "History At"
+            }
           }
         ],
         "responses": {
@@ -463,6 +514,23 @@
                 }
               ],
               "title": "As Of"
+            }
+          },
+          {
+            "name": "history_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "History At"
             }
           },
           {
@@ -848,6 +916,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Capacity"
           },
+          "attendance_closed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attendance Closed At"
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -858,7 +938,14 @@
             "title": "Occupied Places"
           },
           "available_places": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Available Places"
           },
           "active_registrations": {
@@ -874,7 +961,14 @@
             "title": "Cancelled"
           },
           "occupancy_rate": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Occupancy Rate"
           },
           "attendance_rate": {
@@ -899,6 +993,40 @@
             ],
             "title": "Unconfirmed Attendance"
           },
+          "no_show": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Show"
+          },
+          "history_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History At"
+          },
+          "unknown_registrations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Registrations"
+          },
           "participants": {
             "items": {
               "$ref": "#/components/schemas/Participant"
@@ -912,6 +1040,13 @@
             },
             "type": "array",
             "title": "Unconfirmed Participants"
+          },
+          "no_show_participants": {
+            "items": {
+              "$ref": "#/components/schemas/Participant"
+            },
+            "type": "array",
+            "title": "No Show Participants"
           }
         },
         "type": "object",
@@ -933,7 +1068,8 @@
           "attendance_rate",
           "unconfirmed_attendance",
           "participants",
-          "unconfirmed_participants"
+          "unconfirmed_participants",
+          "no_show_participants"
         ],
         "title": "EventDetail"
       },
@@ -977,6 +1113,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Capacity"
           },
+          "attendance_closed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attendance Closed At"
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -987,7 +1135,14 @@
             "title": "Occupied Places"
           },
           "available_places": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Available Places"
           },
           "active_registrations": {
@@ -1003,7 +1158,14 @@
             "title": "Cancelled"
           },
           "occupancy_rate": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Occupancy Rate"
           },
           "attendance_rate": {
@@ -1027,6 +1189,40 @@
               }
             ],
             "title": "Unconfirmed Attendance"
+          },
+          "no_show": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Show"
+          },
+          "history_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History At"
+          },
+          "unknown_registrations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Registrations"
           }
         },
         "type": "object",
@@ -1074,6 +1270,18 @@
             "format": "date-time",
             "title": "As Of"
           },
+          "history_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History At"
+          },
           "status": {
             "type": "string",
             "title": "Status"
@@ -1101,6 +1309,7 @@
           "id",
           "event_id",
           "as_of",
+          "history_at",
           "status",
           "created_at",
           "finished_at"

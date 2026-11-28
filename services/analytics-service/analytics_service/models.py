@@ -22,6 +22,7 @@ class EventProjection(Base):
     location: Mapped[str] = mapped_column(String(500))
     organizer: Mapped[str] = mapped_column(String(500))
     capacity: Mapped[int]
+    attendance_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -48,6 +49,7 @@ class ExportJob(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True)
     event_id: Mapped[UUID | None]
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    history_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(10), server_default="pending")
     file: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")

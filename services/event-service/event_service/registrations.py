@@ -7,7 +7,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from event_service.events import get_event, import_fingerprint, occupied_places
+from event_service.events import (
+    ensure_attendance_open,
+    ensure_event_started,
+    get_event,
+    import_fingerprint,
+    occupied_places,
+)
 from event_service.models import ACTIVE_STATUSES, Registration, RegistrationHistory, Status, utc_now
 from event_service.schemas import (
     HistoryRecord,
@@ -140,6 +146,7 @@ async def create_registration(
                 existing = await find_registration_external(session, data.external_id)
                 if existing is not None:
                     return _check_replay(existing, fingerprint)
+            ensure_attendance_open(event)
             if registration.status in ACTIVE_STATUSES:
                 duplicate = await session.scalar(
                     select(Registration).where(
@@ -187,13 +194,22 @@ def check_transition(current: Status, target: Status) -> bool:
     """Return whether to write a transition, or reject an unsupported change."""
     if current == target:
         return False
-    if current == Status.REGISTERED and target in (Status.ATTENDED, Status.CANCELLED):
+    if (current, target) in (
+        (Status.REGISTERED, Status.ATTENDED),
+        (Status.REGISTERED, Status.CANCELLED),
+        (Status.ATTENDED, Status.REGISTERED),
+    ):
         return True
     raise ApiError(409, "INVALID_STATUS_TRANSITION", "Недопустимое изменение статуса регистрации")
 
 
 async def change_status(
-    session: AsyncSession, registration_id: UUID, target: Status, actor: str
+    session: AsyncSession,
+    registration_id: UUID,
+    target: Status,
+    actor: str,
+    *,
+    reason: str | None = None,
 ) -> Registration:
     async with session.begin():
         event_id = await session.scalar(
@@ -201,12 +217,15 @@ async def change_status(
         )
         if event_id is None:
             raise ApiError(404, "REGISTRATION_NOT_FOUND", "Регистрация не найдена")
-        await get_event(session, event_id, lock=True)
+        event = await get_event(session, event_id, lock=True)
         registration = await get_registration(session, registration_id, lock=True)
         if not check_transition(registration.status, target):
             return registration
 
+        ensure_attendance_open(event)
         now = utc_now()
+        if target == Status.ATTENDED:
+            ensure_event_started(event, now)
         session.add(
             RegistrationHistory(
                 registration_id=registration.id,
@@ -214,6 +233,7 @@ async def change_status(
                 new_status=target,
                 changed_at=now,
                 actor=actor,
+                reason=reason,
             )
         )
         registration.status = target
@@ -221,9 +241,12 @@ async def change_status(
         if target == Status.CANCELLED:
             registration.cancelled_at = now
             event_type = "registration.cancelled"
-        else:
+        elif target == Status.ATTENDED:
             registration.attended_at = now
             event_type = "registration.attended"
+        else:
+            registration.attended_at = None
+            event_type = "registration.attendance_corrected"
         emit(
             session,
             event_type,

@@ -7,9 +7,11 @@ from club.db import Database
 from club.security import internal, organizer
 from club.web import ApiError, Page, create_app
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Response
+from pydantic import AwareDatetime
 from sqlalchemy import select
 
 from analytics_service.config import settings
+from analytics_service.historical import historical_detail, historical_list, validate_cutoff
 from analytics_service.models import EventProjection, ExportJob
 from analytics_service.projections import consume, rebuild
 from analytics_service.reports import dashboard, event_detail, list_reports, report_date
@@ -48,8 +50,17 @@ async def overview() -> Dashboard:
 
 @router.get("/events")
 async def events(
-    as_of: str | None = None, limit: Limit = 50, offset: Offset = 0
+    as_of: str | None = None,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    history_at: AwareDatetime | None = None,
 ) -> Page[EventReport]:
+    validate_cutoff(as_of, history_at)
+    if history_at is not None:
+        reports = await historical_list(settings, app.state.http, history_at)
+        return Page(
+            items=reports[offset : offset + limit], total=len(reports), limit=limit, offset=offset
+        )
     items, total = await list_reports(
         database, report_date(as_of, settings.club_timezone), limit=limit, offset=offset
     )
@@ -57,7 +68,12 @@ async def events(
 
 
 @router.get("/events/{event_id}")
-async def report(event_id: UUID, as_of: str | None = None) -> EventDetail:
+async def report(
+    event_id: UUID, as_of: str | None = None, history_at: AwareDatetime | None = None
+) -> EventDetail:
+    validate_cutoff(as_of, history_at)
+    if history_at is not None:
+        return await historical_detail(settings, app.state.http, history_at, event_id)
     return await event_detail(
         database, settings, app.state.http, event_id, report_date(as_of, settings.club_timezone)
     )
@@ -65,8 +81,17 @@ async def report(event_id: UUID, as_of: str | None = None) -> EventDetail:
 
 @router.get("/attendance")
 async def attendance(
-    as_of: str | None = None, limit: Limit = 50, offset: Offset = 0
+    as_of: str | None = None,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    history_at: AwareDatetime | None = None,
 ) -> Page[EventReport]:
+    validate_cutoff(as_of, history_at)
+    if history_at is not None:
+        reports = await historical_list(settings, app.state.http, history_at, past_only=True)
+        return Page(
+            items=reports[offset : offset + limit], total=len(reports), limit=limit, offset=offset
+        )
     items, total = await list_reports(
         database,
         report_date(as_of, settings.club_timezone),
@@ -100,13 +125,21 @@ async def download(
     event_id: UUID | None = None,
     as_of: str | None = None,
     prefer: Annotated[str | None, Header()] = None,
+    history_at: AwareDatetime | None = None,
 ) -> Response:
-    cutoff = report_date(as_of, settings.club_timezone)
+    validate_cutoff(as_of, history_at)
+    cutoff = history_at or report_date(as_of, settings.club_timezone)
     if prefer and "respond-async" in (item.strip().lower() for item in prefer.split(",")):
+        if history_at is not None and event_id is not None:
+            await historical_detail(settings, app.state.http, history_at, event_id)
         async with database.sessions.begin() as session:
-            if event_id and await session.get(EventProjection, event_id) is None:
+            if (
+                history_at is None
+                and event_id
+                and await session.get(EventProjection, event_id) is None
+            ):
                 raise ApiError(404, "EVENT_NOT_FOUND", "Мероприятие отсутствует в отчётах")
-            job = ExportJob(id=uuid4(), event_id=event_id, as_of=cutoff)
+            job = ExportJob(id=uuid4(), event_id=event_id, as_of=cutoff, history_at=history_at)
             session.add(job)
             await session.flush()
         return Response(
@@ -118,7 +151,7 @@ async def download(
                 "Preference-Applied": "respond-async",
             },
         )
-    return xlsx(await generate(database, cutoff, event_id))
+    return xlsx(await generate(database, cutoff, event_id, history_at=history_at))
 
 
 @router.get("/exports/{job_id}")

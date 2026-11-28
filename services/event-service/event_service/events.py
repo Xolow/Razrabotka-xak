@@ -1,3 +1,4 @@
+from datetime import datetime
 from hashlib import sha256
 from json import dumps
 from uuid import UUID
@@ -9,8 +10,21 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from event_service.models import ACTIVE_STATUSES, Event, Registration, utc_now
-from event_service.schemas import Availability, EventCreate, EventRecord, EventUpdate
+from event_service.models import (
+    ACTIVE_STATUSES,
+    AttendanceAction,
+    AttendanceHistory,
+    Event,
+    Registration,
+    utc_now,
+)
+from event_service.schemas import (
+    AttendanceHistoryRecord,
+    Availability,
+    EventCreate,
+    EventRecord,
+    EventUpdate,
+)
 
 
 def import_fingerprint(data: BaseModel) -> str:
@@ -46,6 +60,24 @@ def event_record(event: Event, occupied: int) -> EventRecord:
     return EventRecord.model_validate(
         {**vars(event), "occupied_places": occupied, "available_places": event.capacity - occupied}
     )
+
+
+def emit_event(session: AsyncSession, event_type: str, record: EventRecord) -> None:
+    emit(
+        session,
+        event_type,
+        record.model_dump(mode="json", exclude={"occupied_places", "available_places"}),
+    )
+
+
+def ensure_attendance_open(event: Event) -> None:
+    if event.attendance_closed_at is not None:
+        raise ApiError(409, "ATTENDANCE_CLOSED", "Учёт посещаемости закрыт")
+
+
+def ensure_event_started(event: Event, now: datetime) -> None:
+    if event.event_datetime > now:
+        raise ApiError(409, "EVENT_NOT_STARTED", "Мероприятие ещё не началось")
 
 
 def events_with_occupancy():
@@ -119,11 +151,7 @@ async def create_event(
             session.add(event)
             await session.flush()
             record = event_record(event, 0)
-            emit(
-                session,
-                "event.created",
-                record.model_dump(mode="json", exclude={"occupied_places", "available_places"}),
-            )
+            emit_event(session, "event.created", record)
     except IntegrityError:
         existing = (
             await find_external_event(session, data.external_id) if data.external_id else None
@@ -150,6 +178,8 @@ async def update_event(session: AsyncSession, event_id: UUID, data: EventUpdate)
             for key, value in data.model_dump(exclude_unset=True).items()
             if getattr(event, key) != value
         }
+        if "event_datetime" in changes:
+            ensure_attendance_open(event)
         if changes.get("capacity", event.capacity) < occupied:
             raise ApiError(
                 409,
@@ -163,9 +193,50 @@ async def update_event(session: AsyncSession, event_id: UUID, data: EventUpdate)
             event.updated_at = utc_now()
         record = event_record(event, occupied)
         if changes:
-            emit(
-                session,
-                "event.updated",
-                record.model_dump(mode="json", exclude={"occupied_places", "available_places"}),
-            )
+            emit_event(session, "event.updated", record)
     return record
+
+
+async def set_attendance_closed(
+    session: AsyncSession,
+    event_id: UUID,
+    *,
+    closed: bool,
+    actor: str,
+    reason: str | None,
+) -> EventRecord:
+    async with session.begin():
+        event = await get_event(session, event_id, lock=True)
+        occupied = await occupied_places(session, event.id)
+        if (event.attendance_closed_at is not None) == closed:
+            return event_record(event, occupied)
+
+        now = utc_now()
+        if closed:
+            ensure_event_started(event, now)
+        event.attendance_closed_at = now if closed else None
+        event.updated_at = now
+        session.add(
+            AttendanceHistory(
+                event_id=event.id,
+                action=AttendanceAction.CLOSED if closed else AttendanceAction.REOPENED,
+                changed_at=now,
+                actor=actor,
+                reason=reason,
+            )
+        )
+        record = event_record(event, occupied)
+        emit_event(session, "event.updated", record)
+    return record
+
+
+async def attendance_history(
+    session: AsyncSession, event_id: UUID
+) -> list[AttendanceHistoryRecord]:
+    await get_event(session, event_id)
+    rows = await session.scalars(
+        select(AttendanceHistory)
+        .where(AttendanceHistory.event_id == event_id)
+        .order_by(AttendanceHistory.changed_at, AttendanceHistory.id)
+    )
+    return [AttendanceHistoryRecord.model_validate(row) for row in rows]

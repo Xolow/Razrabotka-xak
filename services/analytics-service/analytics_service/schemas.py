@@ -26,6 +26,7 @@ class EventState(BaseModel):
     location: str
     organizer: str
     capacity: int = Field(gt=0)
+    attendance_closed_at: AwareDatetime | None = None
     updated_at: AwareDatetime
 
 
@@ -48,13 +49,16 @@ class Dashboard(BaseModel):
 
 class EventReport(EventState):
     occupied_places: int
-    available_places: int
+    available_places: int | None
     active_registrations: int
     attended: int
     cancelled: int
-    occupancy_rate: float
+    occupancy_rate: float | None
     attendance_rate: float | None
     unconfirmed_attendance: int | None
+    no_show: int | None = None
+    history_at: AwareDatetime | None = None
+    unknown_registrations: int | None = None
 
 
 class Participant(RegistrationState):
@@ -65,6 +69,7 @@ class Participant(RegistrationState):
 class EventDetail(EventReport):
     participants: list[Participant]
     unconfirmed_participants: list[Participant]
+    no_show_participants: list[Participant]
 
 
 class Export(BaseModel):
@@ -73,6 +78,7 @@ class Export(BaseModel):
     id: UUID
     event_id: UUID | None
     as_of: datetime
+    history_at: datetime | None
     status: str
     created_at: datetime
     finished_at: datetime | None

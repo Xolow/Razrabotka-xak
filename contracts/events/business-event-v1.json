@@ -5,7 +5,7 @@
   "required": ["id", "type", "version", "created_at", "payload"],
   "properties": {
     "id": {"type": "string", "format": "uuid"},
-    "type": {"enum": ["student.created", "student.updated", "event.created", "event.updated", "registration.created", "registration.cancelled", "registration.attended", "import.completed", "import.failed"]},
+    "type": {"enum": ["student.created", "student.updated", "event.created", "event.updated", "registration.created", "registration.cancelled", "registration.attended", "registration.attendance_corrected", "import.completed", "import.failed"]},
     "version": {"const": 1},
     "created_at": {"type": "string", "format": "date-time"},
     "payload": {"type": "object"}
