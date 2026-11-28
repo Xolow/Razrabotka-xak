@@ -1,5 +1,6 @@
 "use client";
 import { registrationStatus } from "@/components/status";
+import { SelectField } from "@/components/select-field";
 import { use, useState } from "react";
 import * as events from "@/api/events";
 import * as students from "@/api/students";
@@ -76,21 +77,18 @@ export default function EventPage({
         />
       </label>
       <State {...people}>
-        <label htmlFor="registration-student">
-          Студент{" "}
-          <select
-            id="registration-student"
-            value={student}
-            onChange={(e) => S(e.target.value)}
-          >
-            <option value="">Выберите студента</option>
-            {people.data?.items.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.full_name} ({s.group_name}, {s.external_id || s.id})
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          label="Студент"
+          value={student}
+          options={[
+            { value: "", label: "Выберите студента" },
+            ...(people.data?.items ?? []).map((entry) => ({
+              value: entry.id,
+              label: `${entry.full_name} (${entry.group_name}, ${entry.external_id || entry.id})`,
+            })),
+          ]}
+          onChange={S}
+        />
         <button
           disabled={!student}
           onClick={() => perform(() => regs.create(student, id))}

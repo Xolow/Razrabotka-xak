@@ -1,5 +1,6 @@
 "use client";
 import { registrationStatus } from "@/components/status";
+import { SelectField } from "@/components/select-field";
 import { useState } from "react";
 import * as api from "@/api/registrations";
 import type { History } from "@/types";
@@ -11,6 +12,13 @@ import {
   ErrorText,
   message,
 } from "@/components/common";
+const statuses = [
+  { value: "", label: "Все" },
+  { value: "REGISTERED", label: "Зарегистрирован" },
+  { value: "CANCELLED", label: "Отменён" },
+  { value: "ATTENDED", label: "Посетил" },
+];
+
 export default function Registrations() {
   const [status, S] = useState(""),
     [offset, O] = useState(0),
@@ -28,21 +36,15 @@ export default function Registrations() {
   return (
     <>
       <h1>Регистрации</h1>
-      <label>
-        Статус{" "}
-        <select
-          value={status}
-          onChange={(e) => {
-            S(e.target.value);
-            O(0);
-          }}
-        >
-          <option value="">Все</option>
-          <option value="REGISTERED">Зарегистрирован</option>
-          <option value="CANCELLED">Отменён</option>
-          <option value="ATTENDED">Посетил</option>
-        </select>
-      </label>
+      <SelectField
+        label="Статус"
+        value={status}
+        options={statuses}
+        onChange={(nextStatus) => {
+          S(nextStatus);
+          O(0);
+        }}
+      />
       <State {...data}>
         <Table
           headers={["Студент", "Мероприятие", "Статус", ""]}

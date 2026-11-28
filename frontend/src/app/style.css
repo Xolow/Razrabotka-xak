@@ -129,20 +129,20 @@ button:not(:disabled) {
   font-size: 14px;
 }
 
-.workspace > label {
+.workspace > :is(label, .select-field) {
   display: inline-grid;
   width: min(100%, 18rem);
   margin: 0 12px 16px 0;
   vertical-align: bottom;
 }
 
-.workspace > label + button {
+.workspace > :is(label, .select-field) + button {
   margin-bottom: 16px;
   vertical-align: bottom;
 }
 
 @media (max-width: 767.98px) {
-  .workspace > label { width: 100%; margin-right: 0; }
+  .workspace > :is(label, .select-field) { width: 100%; margin-right: 0; }
 }
 
 .workspace > section, .workspace form, .table-frame {
@@ -179,7 +179,7 @@ button:not(:disabled) {
   justify-self: start;
 }
 
-.workspace input, .workspace select {
+.workspace input {
   width: 100%;
   min-width: 0;
   min-height: 48px;
@@ -191,7 +191,7 @@ button:not(:disabled) {
   font-size: 15px;
 }
 
-.workspace input:focus-visible, .workspace select:focus-visible {
+.workspace input:focus-visible {
   border-color: #0066ff;
   outline: 0;
 }
@@ -222,6 +222,107 @@ button:not(:disabled) {
 
 .workspace button:hover:not(:disabled) {
   background: #2a2d36;
+}
+
+.select-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.workspace .select-trigger {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 2px solid #ffffff12;
+  border-radius: 16px;
+  background: #0f1115;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.workspace .select-trigger:hover:not(:disabled) {
+  border-color: #ffffff33;
+  background: #0f1115;
+}
+
+.workspace .select-trigger:is([data-state="open"], :focus-visible) {
+  border-color: #0066ff;
+}
+
+.select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-arrow {
+  flex-shrink: 0;
+  color: #ffffff80;
+  transform: rotate(90deg);
+}
+
+.select-trigger[data-state="open"] .select-arrow {
+  color: #4d9fff;
+  transform: rotate(-90deg);
+}
+
+.select-content {
+  z-index: 60;
+  width: var(--radix-select-trigger-width);
+  max-width: var(--radix-select-content-available-width);
+  max-height: min(17rem, var(--radix-select-content-available-height));
+  overflow: hidden;
+  border: 1px solid #ffffff1a;
+  border-radius: 16px;
+  background: #1a1c22;
+  box-shadow: 0 8px 24px #0006;
+  color: #fff;
+}
+
+.select-content .select-viewport {
+  padding: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff40 transparent;
+}
+
+.select-option {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-option[data-state="checked"] {
+  background: #0066ff33;
+}
+
+.select-option[data-highlighted] {
+  outline: 1px solid #ffffff26;
+  outline-offset: -1px;
+  background: #ffffff12;
+}
+
+.select-option[data-state="checked"][data-highlighted] {
+  background: #0066ff3d;
+}
+
+.select-indicator {
+  flex-shrink: 0;
+  color: #4d9fff;
 }
 
 .workspace form button:not([type="button"]) {

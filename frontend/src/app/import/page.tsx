@@ -2,6 +2,7 @@
 import { useState, useEffect, type FormEvent } from "react";
 import * as api from "@/api/imports";
 import type { ImportJob, ImportPreview } from "@/types";
+import { SelectField } from "@/components/select-field";
 import {
   importStatus,
   importType,
@@ -15,6 +16,12 @@ import {
   ErrorText,
   message,
 } from "@/components/common";
+const fileTypes = [
+  { value: "students", label: "Студенты" },
+  { value: "events", label: "Мероприятия" },
+  { value: "registrations", label: "Заявки" },
+];
+
 const fieldLabels: Record<string, string> = {
   external_id: "Идентификатор",
   full_name: "ФИО",
@@ -82,14 +89,7 @@ export default function Import() {
     <>
       <h1>Импорт Excel</h1>
       <form onSubmit={submit}>
-        <label>
-          Тип файла{" "}
-          <select value={kind} onChange={(e) => K(e.target.value)}>
-            <option value="students">Студенты</option>
-            <option value="events">Мероприятия</option>
-            <option value="registrations">Заявки</option>
-          </select>
-        </label>
+        <SelectField label="Тип файла" value={kind} options={fileTypes} onChange={K} />
         <label>
           Файл Excel{" "}
           <input

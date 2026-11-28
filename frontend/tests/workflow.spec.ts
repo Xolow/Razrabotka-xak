@@ -46,8 +46,12 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
   await page.getByLabel("Поиск").fill(event.title);
   await page.getByRole("link", { name: event.title }).click();
   await expect(page.getByText(/свободно: 1/)).toBeVisible();
+  async function selectStudent(fullName: string) {
+    await page.getByRole("combobox", { name: "Студент", exact: true }).click();
+    await page.getByRole("option", { name: fullName }).click();
+  }
   await page.getByLabel("Поиск студента").fill(one.full_name);
-  await page.getByRole("combobox", { name: "Студент" }).selectOption(one.id);
+  await selectStudent(one.full_name);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
   await expect(page.getByText(/свободно: 0/)).toBeVisible();
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
@@ -55,7 +59,7 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
     "DUPLICATE_REGISTRATION",
   );
   await page.getByLabel("Поиск студента").fill(two.full_name);
-  await page.getByRole("combobox", { name: "Студент" }).selectOption(two.id);
+  await selectStudent(two.full_name);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
   await expect(page.locator("main").getByRole("alert")).toContainText(
     "EVENT_FULL",
@@ -63,7 +67,7 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
   await page.getByRole("button", { name: "Отменить регистрацию" }).click();
   await expect(page.getByText(/свободно: 1/)).toBeVisible();
   await page.getByLabel("Поиск студента").fill(one.full_name);
-  await page.getByRole("combobox", { name: "Студент" }).selectOption(one.id);
+  await selectStudent(one.full_name);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
   await expect(page.getByText(/свободно: 0/)).toBeVisible();
   await page
