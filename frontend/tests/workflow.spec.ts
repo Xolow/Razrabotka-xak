@@ -47,19 +47,23 @@ test("organizer workflow through the gateway", async ({ page, request }) => {
   await page.getByRole("link", { name: event.title }).click();
   await expect(page.getByText(/свободно: 1/)).toBeVisible();
   await page.getByLabel("Поиск студента").fill(one.full_name);
-  await page.getByLabel("Студент", { exact: true }).selectOption(one.id);
+  await page.getByRole("combobox", { name: "Студент" }).selectOption(one.id);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
   await expect(page.getByText(/свободно: 0/)).toBeVisible();
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
-  await expect(page.getByRole("alert")).toContainText("DUPLICATE_REGISTRATION");
+  await expect(page.locator("main").getByRole("alert")).toContainText(
+    "DUPLICATE_REGISTRATION",
+  );
   await page.getByLabel("Поиск студента").fill(two.full_name);
-  await page.getByLabel("Студент", { exact: true }).selectOption(two.id);
+  await page.getByRole("combobox", { name: "Студент" }).selectOption(two.id);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
-  await expect(page.getByRole("alert")).toContainText("EVENT_FULL");
+  await expect(page.locator("main").getByRole("alert")).toContainText(
+    "EVENT_FULL",
+  );
   await page.getByRole("button", { name: "Отменить регистрацию" }).click();
   await expect(page.getByText(/свободно: 1/)).toBeVisible();
   await page.getByLabel("Поиск студента").fill(one.full_name);
-  await page.getByLabel("Студент", { exact: true }).selectOption(one.id);
+  await page.getByRole("combobox", { name: "Студент" }).selectOption(one.id);
   await page.getByRole("button", { name: "Зарегистрировать" }).click();
   await expect(page.getByText(/свободно: 0/)).toBeVisible();
   await page

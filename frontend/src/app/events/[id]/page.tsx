@@ -66,12 +66,23 @@ export default function EventPage({
       </State>
       <h2>Регистрация студента</h2>
       <label>
-        Поиск студента <input value={q} onChange={(e) => Q(e.target.value)} />
+        Поиск студента{" "}
+        <input
+          value={q}
+          onChange={(e) => {
+            Q(e.target.value);
+            S("");
+          }}
+        />
       </label>
       <State {...people}>
-        <label>
+        <label htmlFor="registration-student">
           Студент{" "}
-          <select value={student} onChange={(e) => S(e.target.value)}>
+          <select
+            id="registration-student"
+            value={student}
+            onChange={(e) => S(e.target.value)}
+          >
             <option value="">Выберите студента</option>
             {people.data?.items.map((s) => (
               <option key={s.id} value={s.id}>
@@ -97,7 +108,7 @@ export default function EventPage({
             registrationStatus(r.status),
             <>
               <button
-                disabled={r.status === "CANCELLED"}
+                disabled={r.status !== "REGISTERED"}
                 onClick={() => perform(() => regs.action(r.id, "cancel"))}
               >
                 Отменить регистрацию
