@@ -60,16 +60,18 @@ export function Pager({
   onChange: (n: number) => void;
 }) {
   return (
-    <p>
+    <p className="pagination">
       <button
         disabled={offset === 0}
         onClick={() => onChange(Math.max(0, offset - 50))}
       >
         Назад
       </button>{" "}
-      {total
-        ? `${offset + 1}–${Math.min(offset + 50, total)} из ${total}`
-        : "Нет записей"}{" "}
+      <span>
+        {total
+          ? `${offset + 1}–${Math.min(offset + 50, total)} из ${total}`
+          : "Нет записей"}
+      </span>
       <button
         disabled={offset + 50 >= total}
         onClick={() => onChange(offset + 50)}
@@ -86,27 +88,39 @@ export function Table({
   headers: string[];
   rows: ReactNode[][];
 }) {
-  return rows.length ? (
-    <table>
-      <thead>
-        <tr>
-          {headers.map((h) => (
-            <th key={h}>{h}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row, i) => (
-          <tr key={i}>
-            {row.map((cell, j) => (
-              <td key={j}>{cell}</td>
+  return (
+    <div
+      className="table-frame"
+      role="region"
+      aria-label="Таблица данных"
+      tabIndex={0}
+    >
+      <table>
+        <thead>
+          <tr>
+            {headers.map((h) => (
+              <th key={h} scope="col">
+                {h || <span className="sr-only">Действия</span>}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
-  ) : (
-    <p>Нет данных.</p>
+        </thead>
+        <tbody>
+          {rows.length === 0 && (
+            <tr>
+              <td colSpan={headers.length} className="table-empty">Нет данных.</td>
+            </tr>
+          )}
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {row.map((cell, j) => (
+                <td key={j}>{cell}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 export function ErrorText({ value }: { value: string }) {

@@ -96,3 +96,12 @@ BASE_URL=http://localhost:18080 npm run e2e
 [Бизнес-правила](docs/business-rules.md) · [Модель данных](docs/database.md) · [Руководство организатора](docs/user-guide.md) · [Сценарий демонстрации](docs/demo-scenario.md) · [Отчёт о реализации](docs/implementation-report.md)
 
 [Доработки бэкенда](docs/backend-completion.md) · [HTTPS и развёртывание](docs/deployment.md) · [Резервное копирование](docs/backups.md)
+
+### Графика и шрифт интерфейса
+
+Иконки Flex Solid созданы [Streamline](https://www.streamlinehq.com/) и
+распространяются по лицензии [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+Manrope и Unbounded распространяются по лицензии SIL Open Font License 1.1.
+Тексты лицензий находятся в [OFL-Manrope.txt](frontend/public/fonts/OFL-Manrope.txt)
+и [OFL-Unbounded.txt](frontend/public/fonts/OFL-Unbounded.txt).

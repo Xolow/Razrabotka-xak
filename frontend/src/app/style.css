@@ -1,56 +1,342 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/manrope-cyrillic.woff2") format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/manrope-latin.woff2") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Unbounded';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/unbounded-cyrillic.woff2") format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: 'Unbounded';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/unbounded-latin.woff2") format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --background: #0c0d10;
+  --foreground: #fff;
+  --app-height: 100dvh;
+  --font-manrope: Manrope, system-ui, sans-serif;
+  --font-unbounded: Unbounded, system-ui, sans-serif;
+}
+
+html {
+  height: 100%;
+  color-scheme: dark;
+  scrollbar-width: none;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
-  font:
-    16px system-ui,
-    sans-serif;
-  color: #222;
-  margin: 0;
+  min-height: var(--app-height);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-manrope);
+  -webkit-tap-highlight-color: transparent;
 }
-nav {
-  padding: 1rem;
-  background: #eee;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  align-items: center;
-}
-main {
-  padding: 1rem;
-  max-width: 1200px;
-  margin: auto;
-}
-table {
-  border-collapse: collapse;
-  width: 100%;
-  margin: 1rem 0;
-}
-td,
-th {
-  border: 1px solid #bbb;
-  padding: 0.4rem;
-  text-align: left;
-}
-label {
-  display: block;
-  margin: 0.6rem 0;
-}
-input,
-select,
-button {
-  font: inherit;
-  padding: 0.3rem;
-}
-button {
-  margin-right: 0.4rem;
+
+button:not(:disabled) {
   cursor: pointer;
 }
-form,
-section {
-  margin: 1rem 0;
+
+:focus-visible {
+  outline: 2px solid #4d9fff;
+  outline-offset: 2px;
 }
-[role="alert"] {
-  color: #a00000;
+
+.cabinet-shell {
+  height: var(--app-height);
+  max-height: var(--app-height);
 }
-pre {
-  white-space: pre-wrap;
+
+.mobile-tab-bar {
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 50;
+  inset: 8px auto auto 8px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: #1a1c22;
+}
+
+.skip-link:not(:focus) {
+  clip-path: inset(50%);
+}
+
+.workspace {
   overflow-wrap: anywhere;
+}
+
+.workspace h1, .workspace h2, .workspace h3 {
+  font-family: var(--font-unbounded);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.workspace h1 {
+  margin-bottom: 12px;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+
+.workspace h2 {
+  margin: 28px 0 16px;
+  font-size: 18px;
+}
+
+.workspace h3 {
+  margin: 24px 0 12px;
+  font-size: 16px;
+}
+
+@media (min-width: 768px) {
+  .workspace h1 { margin-bottom: 32px; font-size: 28px; }
+  .workspace h2 { font-size: 20px; }
+}
+
+.workspace label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: #ffffff99;
+  font-size: 14px;
+}
+
+.workspace > label {
+  display: inline-grid;
+  width: min(100%, 18rem);
+  margin: 0 12px 16px 0;
+  vertical-align: bottom;
+}
+
+.workspace > label + button {
+  margin-bottom: 16px;
+  vertical-align: bottom;
+}
+
+@media (max-width: 767.98px) {
+  .workspace > label { width: 100%; margin-right: 0; }
+}
+
+.workspace > section, .workspace form, .table-frame {
+  border-radius: 18px;
+  background: #1a1c22;
+}
+
+.workspace > section, .workspace form {
+  margin-block: 16px;
+  padding: 16px;
+}
+
+.workspace > section > :first-child {
+  margin-top: 0;
+}
+
+.workspace p + p {
+  margin-top: 8px;
+}
+
+.workspace form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.workspace form > [role="alert"] {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.workspace form > button {
+  justify-self: start;
+}
+
+.workspace input, .workspace select {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 2px solid #ffffff12;
+  border-radius: 16px;
+  background: #0f1115;
+  color: #fff;
+  font-size: 15px;
+}
+
+.workspace input:focus-visible, .workspace select:focus-visible {
+  border-color: #0066ff;
+  outline: 0;
+}
+
+.workspace input[type="file"] {
+  padding: 0 8px 0 0;
+}
+
+.workspace input::file-selector-button {
+  min-height: 44px;
+  margin-right: 8px;
+  padding-inline: 12px;
+  background: #24262e;
+  font: inherit;
+  cursor: pointer;
+}
+
+.workspace button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: #24262e;
+  color: #ffffffd9;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.workspace button:hover:not(:disabled) {
+  background: #2a2d36;
+}
+
+.workspace form button:not([type="button"]) {
+  background: #0066ff;
+  color: #fff;
+}
+
+.workspace form button:not([type="button"]):hover {
+  background: #0052cc;
+}
+
+.workspace button:disabled {
+  color: #ffffff80;
+}
+
+.workspace a {
+  color: #4d9fff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.table-frame {
+  position: relative;
+  max-width: 100%;
+  margin-block: 8px 16px;
+  overflow-x: auto;
+}
+
+.table-frame table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.table-frame :is(th, td) {
+  padding: 12px 16px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table-frame th {
+  background: #24262e;
+  color: #ffffffa6;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.table-frame td {
+  border-top: 1px solid #ffffff0f;
+  overflow-wrap: break-word;
+}
+
+.table-frame td:first-child {
+  min-width: 8rem;
+}
+
+.table-frame td:has(button) {
+  min-width: 9rem;
+}
+
+.table-frame td button {
+  margin: 3px 4px 3px 0;
+}
+
+.table-frame .table-empty {
+  padding-block: 24px;
+  color: #ffffffa6;
+}
+
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: #ffffffa6;
+  font-size: 14px;
+}
+
+.workspace [role="alert"] {
+  margin-block: 12px;
+  border-radius: 12px;
+  background: #2a1215;
+  padding: 12px 16px;
+  color: #fca5a5;
+  font-size: 14px;
+}
+
+.workspace [role="status"] {
+  padding-block: 12px;
+  color: #ffffff80;
+}
+
+.login-form input:focus-visible {
+  outline: none;
+}
+
+.floating-field-label {
+  top: 0.45rem;
+  transform: translateY(var(--label-offset, 0.55rem)) scale(1);
+  transform-origin: top left;
+  transition: transform 150ms ease-in-out;
+}
+
+.floating-field-label[data-floated="true"] {
+  transform: translateY(0) scale(var(--label-scale, 0.6875));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0s !important;
+  }
+
+  /* Keep the login labels' focus transition available in this mode. */
+  *:not(.floating-field-label), *::before, *::after {
+    transition-duration: 0s !important;
+  }
 }
