@@ -4,22 +4,12 @@ cd "$(dirname "$0")/.."
 
 project=studentclub-team-demo
 env_file=.env.team-demo
-port=${TEAM_DEMO_PORT:-18080}
-case "$port" in
-    ''|*[!0-9]*) echo 'TEAM_DEMO_PORT должен содержать номер порта.' >&2; exit 2 ;;
-esac
-if ! [ "$port" -ge 1 ] || ! [ "$port" -le 65535 ]; then
-    echo 'TEAM_DEMO_PORT должен быть от 1 до 65535.' >&2
-    exit 2
-fi
-
 # Keep shell settings from another deployment out of this project.
 while IFS='=' read -r key _; do
     case "$key" in ''|[!A-Z]*|*[!A-Z0-9_]*) ;; *) unset "$key" ;; esac
 done < .env.example
 unset COMPOSE_PROFILES
 export TEAM_DEMO_CHECKOUT="$(pwd -P)" COMPOSE_PROJECT_NAME="$project"
-export GATEWAY_PORT="$port" GATEWAY_BIND_IP=127.0.0.1
 
 compose() {
     docker compose -p "$project" --env-file "$env_file" -f compose.yaml -f compose.demo.yaml "$@"
@@ -44,10 +34,11 @@ fi
 
 case "${1:-start}" in
     start)
-        python3 scripts/init_env.py --output "$env_file"
+        python3 scripts/init_env.py --output "$env_file" >/dev/null
         compose up -d --build --wait --wait-timeout 240
+        compose exec -T auth python -m auth_service.team_demo
         compose run --rm --no-deps --pull never --name "${project}-seed" seed-demo
-        printf 'StudentClub доступен по адресу http://127.0.0.1:%s. Логин и пароль указаны в %s.\n' "$port" "$env_file"
+        printf '%s\n' 'StudentClub доступен на http://localhost:8080. Логин и пароль — admin.'
         ;;
     stop)
         if [ -f "$env_file" ]; then

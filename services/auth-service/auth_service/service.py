@@ -17,10 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth_service.models import Session, User
 from auth_service.schemas import AccessToken, Login, Organizer, OrganizerCreate, PasswordChange
 
+_BOOTSTRAP_LOCK = text("SELECT pg_advisory_xact_lock(38107, 1)")
+
 
 class AuthSettings(Settings):
     demo_username: str = Field(default="", max_length=80)
     demo_password: SecretStr = SecretStr("")
+    team_demo: str = Field(default="", validation_alias="STUDENTCLUB_TEAM_DEMO")
     session_seconds: int = Field(default=28_800, ge=60, le=604_800)
 
 
@@ -41,7 +44,7 @@ class AuthService:
         if not self.settings.demo_username:
             return
         async with self.database.sessions.begin() as session:
-            await session.execute(text("SELECT pg_advisory_xact_lock(38107, 1)"))
+            await session.execute(_BOOTSTRAP_LOCK)
             manager = await session.scalar(
                 select(User.id).where(User.can_manage_organizers).limit(1)
             )
@@ -70,6 +73,46 @@ class AuthService:
                     can_manage_organizers=True,
                 )
             )
+
+    async def provision_team_demo(self) -> None:
+        if self.settings.team_demo != "1":
+            raise ApiError(
+                403, "TEAM_DEMO_DISABLED", "Подготовка входа доступна только в командном демо"
+            )
+        source = self.settings.demo_username
+        if not source:
+            raise self._organizer_not_found()
+
+        username = "admin"
+        password = SecretStr("admin")
+        async with self.database.sessions.begin() as session:
+            await session.execute(_BOOTSTRAP_LOCK)
+            users = await session.scalars(
+                select(User)
+                .where(User.username.in_((source, username)))
+                .order_by(User.id)
+                .with_for_update()
+            )
+            known = {user.username: user for user in users}
+            bootstrap = known.get(source)
+            if bootstrap is not None and not bootstrap.can_manage_organizers:
+                bootstrap = None
+            admin = known.get(username)
+            if admin is not None and (
+                not admin.can_manage_organizers
+                or (bootstrap is not None and admin.id != bootstrap.id)
+            ):
+                raise ApiError(
+                    409, "TEAM_DEMO_ADMIN_TAKEN", "Имя admin уже занято другой учётной записью"
+                )
+
+            manager = bootstrap or admin
+            if manager is None:
+                raise self._organizer_not_found()
+            if manager.username == username and await self._verify(password, manager.password_hash):
+                return
+            manager.username = username
+            await self._replace_password(session, manager, password)
 
     def digest(self, token: str) -> str:
         return hmac.digest(self.settings.auth_secret.encode(), token.encode(), "sha256").hex()
