@@ -25,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from . import service
-from .demo import router as demo_router
 from .export import stream_checks, workbook
 from .files import Storage, storage_writable
 from .inputs import MAX_BYTES, InputError
@@ -618,7 +617,6 @@ def create_app(database_url: str | None = None, timezone: str | None = None) -> 
         openapi_url=None,
     )
     app.include_router(router)
-    app.include_router(demo_router)
     instrument_app(app)
 
     @app.get("/health/live", tags=["Сервис"])
