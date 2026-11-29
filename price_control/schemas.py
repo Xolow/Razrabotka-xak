@@ -243,6 +243,71 @@ class IncidentDetail(BaseModel):
     items: list[CheckResult]
 
 
+class ReplayResult(BaseModel):
+    check_id: UUID
+    batch_id: UUID
+    store_id: str
+    product_id: str
+    timezone: str
+    as_of: datetime
+    range_start: datetime | None
+    range_end: datetime
+    comparison_state: Literal["no_data", "missing_price", "blocked", "matched", "mismatch"]
+    label_price: Decimal | None
+    cash_price: Decimal | None
+    cash_minus_label: Decimal | None
+    label_changed_at: datetime | None
+    cash_active_from: datetime | None
+    label_printed_at: datetime | None
+    print_state: Literal[
+        "unavailable",
+        "waiting",
+        "overdue",
+        "printed_on_time",
+        "printed_late",
+        "invalid",
+    ]
+    reason_codes: list[str]
+    risk: Risk | None
+    recommendation: str | None
+    events: list[TimelineEvent]
+    legacy_block_without_timestamp: bool
+
+
+class IncidentStatusCounts(BaseModel):
+    open: int
+    confirmed: int
+    resolved: int
+    dismissed: int
+
+
+class IncidentStoreRow(BaseModel):
+    store_id: str
+    positions: int
+    episodes: int
+    first_cash_active_from: datetime
+    first_mismatch_at: datetime
+    first_confirmed_at: datetime | None
+    first_resolved_at: datetime | None
+    status_counts: IncidentStatusCounts
+    check_id: UUID
+
+
+class IncidentTimeline(BaseModel):
+    id: str
+    price_list: str
+    direction: str
+    timezone: str
+    window_start: datetime
+    window_end: datetime
+    axis_start: datetime
+    axis_end: datetime
+    total: int
+    offset: int
+    limit: int
+    items: list[IncidentStoreRow]
+
+
 class QualityCell(BaseModel):
     day: str
     state: Literal["measured", "no_data"]

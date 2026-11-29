@@ -7,7 +7,7 @@ inspections and they do not change prices.
 from __future__ import annotations
 
 import base64
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -175,6 +175,127 @@ def group_incidents(
         "rule": INCIDENT_RULE,
         "eligible_episodes": eligible,
         "groups": groups,
+    }
+
+
+def _episode_in_group(
+    check,
+    *,
+    price_list: str,
+    direction: str,
+    window_start: datetime,
+    window_end: datetime,
+    period_start: datetime | None,
+    period_end: datetime | None,
+) -> bool:
+    """Same priced-episode rule as the incident list, narrowed to one group."""
+    if not _is_priced(check) or "source_conflict" in set(check.reason_codes or []):
+        return False
+    label, cash = check.label_price, check.cash_price
+    if label is None or cash is None or label == cash:
+        return False
+    source = _cash_source(check)
+    moment = _cash_moment(check)
+    if source != price_list or moment is None:
+        return False
+    if moment < window_start or moment >= window_end:
+        return False
+    way = "cash_higher" if cash > label else "cash_lower"
+    if way != direction:
+        return False
+    if period_start is not None and moment < period_start:
+        return False
+    if period_end is not None and moment >= period_end:
+        return False
+    return True
+
+
+def compose_incident_timeline(
+    checks,
+    events,
+    *,
+    price_list: str,
+    direction: str,
+    window_start: datetime,
+    period_start: datetime | None,
+    period_end: datetime | None,
+    offset: int,
+    limit: int,
+    min_stores: int = DEFAULT_MIN_STORES,
+    window_minutes: int = DEFAULT_WINDOW_MINUTES,
+) -> dict | None:
+    """Aggregate one incident group by store before pagination.
+
+    Returns None when the period does not contain a group of at least `min_stores`.
+    An offset past the last store still returns the full store count and axis.
+    """
+    window_start = window_start.astimezone(UTC)
+    window_end = window_start + timedelta(minutes=window_minutes)
+    chosen = [
+        check
+        for check in checks
+        if _episode_in_group(
+            check,
+            price_list=price_list,
+            direction=direction,
+            window_start=window_start,
+            window_end=window_end,
+            period_start=period_start,
+            period_end=period_end,
+        )
+    ]
+    by_store: dict[str, list] = defaultdict(list)
+    for check in chosen:
+        by_store[check.store_id].append(check)
+    if len(by_store) < min_stores:
+        return None
+    by_check: dict = defaultdict(list)
+    for event in events:
+        by_check[event.check_id].append(event)
+    rows = []
+    for store_id, items in by_store.items():
+        first = min(items, key=lambda item: (item.started_at, item.product_id, str(item.id)))
+        counts = Counter(getattr(item, "status", None) or "open" for item in items)
+        confirmed = []
+        resolved = []
+        for item in items:
+            for event in by_check.get(item.id, []):
+                if event.new_status == "confirmed":
+                    confirmed.append(event.occurred_at)
+                elif event.new_status == "resolved":
+                    resolved.append(event.occurred_at)
+        cash_moments = [moment for item in items if (moment := _cash_moment(item)) is not None]
+        rows.append(
+            {
+                "store_id": store_id,
+                "positions": len({item.product_id for item in items}),
+                "episodes": len(items),
+                "first_cash_active_from": min(cash_moments),
+                "first_mismatch_at": min(item.started_at for item in items),
+                "first_confirmed_at": min(confirmed) if confirmed else None,
+                "first_resolved_at": min(resolved) if resolved else None,
+                "status_counts": {
+                    "open": counts["open"],
+                    "confirmed": counts["confirmed"],
+                    "resolved": counts["resolved"],
+                    "dismissed": counts["dismissed"],
+                },
+                "check_id": first.id,
+            }
+        )
+    rows.sort(key=lambda item: (item["first_mismatch_at"], item["store_id"]))
+    mismatches = [item["first_mismatch_at"] for item in rows]
+    return {
+        "price_list": price_list,
+        "direction": direction,
+        "window_start": window_start,
+        "window_end": window_end,
+        "axis_start": min([window_start, *mismatches]),
+        "axis_end": max([window_end, *mismatches]),
+        "total": len(rows),
+        "offset": offset,
+        "limit": limit,
+        "items": rows[offset : offset + limit],
     }
 
 

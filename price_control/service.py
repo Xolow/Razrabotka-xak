@@ -26,6 +26,7 @@ from .features import (
 from .features import heatmap as build_heatmap
 from .inputs import Dataset, parse_sources
 from .quality_detail import read_quality_detail
+from .replay import replay_slice
 from .rules import (
     DEFAULT_MIN_STORES,
     DEFAULT_WINDOW_MINUTES,
@@ -33,6 +34,7 @@ from .rules import (
     QUALITY_RULE,
     SHIFT_RULE,
     WINDOW_BOUNDARY,
+    compose_incident_timeline,
     group_incidents,
     incident_token,
     merge_pair_snapshot,
@@ -480,6 +482,71 @@ async def check_detail(session: AsyncSession, check: Check) -> CheckDetail:
         history=[AuditEvent.model_validate(event) for event in history],
         timeline=timeline,
     )
+
+
+def _stored_blocks(block: PairBlock | None) -> list[dict]:
+    if block is None:
+        return []
+    if block.events:
+        return [dict(event) for event in block.events]
+    reasons = [part for part in (block.reasons or "").split(",") if part] or ["conflict"]
+    return [
+        {
+            "reason": reason,
+            "occurred_at": None,
+            "source": "",
+            "row_number": 0,
+            "part_id": block.part_id,
+        }
+        for reason in reasons
+    ]
+
+
+async def check_replay(session: AsyncSession, check: Check, batch: Batch, as_of: datetime) -> dict:
+    """Read the pair's saved rows and describe them at `as_of`. Nothing is written."""
+    rows = list(
+        await session.scalars(
+            select(SourceRow)
+            .where(
+                SourceRow.batch_id == check.batch_id,
+                SourceRow.store_id == check.store_id,
+                SourceRow.product_id == check.product_id,
+            )
+            .order_by(SourceRow.occurred_at, SourceRow.row_number, SourceRow.id)
+        )
+    )
+    block = await session.scalar(
+        select(PairBlock).where(
+            PairBlock.batch_id == check.batch_id,
+            PairBlock.store_id == check.store_id,
+            PairBlock.product_id == check.product_id,
+        )
+    )
+    grouped: dict[str, list[dict]] = {kind: [] for kind in SOURCES}
+    for row in rows:
+        payload = dict(row.data)
+        payload["store_id"] = row.store_id
+        payload["product_id"] = row.product_id
+        payload["row_number"] = row.row_number
+        payload["part_id"] = row.part_id
+        grouped[row.kind].append(payload)
+    viewed = replay_slice(
+        labels=grouped["labels"],
+        cash_rows=grouped["cash_prices"],
+        complaints=grouped["complaints"],
+        block_events=_stored_blocks(block),
+        as_of=as_of,
+        batch_as_of=batch.as_of,
+        print_delay_minutes=batch.print_delay_minutes,
+        store_id=check.store_id,
+        product_id=check.product_id,
+    )
+    viewed["check_id"] = check.id
+    viewed["batch_id"] = batch.id
+    viewed["store_id"] = check.store_id
+    viewed["product_id"] = check.product_id
+    viewed["timezone"] = batch.timezone
+    return viewed
 
 
 async def record_status(
@@ -1238,6 +1305,64 @@ async def incident_detail(
         "limit": limit,
         "items": [CheckResult.model_validate(row) for row in rows],
     }
+
+
+async def incident_timeline(
+    session: AsyncSession,
+    batch: Batch,
+    token: str,
+    *,
+    period_start: datetime | None,
+    period_end: datetime | None,
+    offset: int,
+    limit: int,
+):
+    """Store rows for one incident group. Membership follows the incident list."""
+    try:
+        price_list, direction, window_start = parse_incident_token(token)
+    except ValueError as exc:
+        raise DerivedMissing(str(exc)) from exc
+    source = func.coalesce(
+        func.nullif(Check.cash_source, ""),
+        Check.evidence["cash_source"].as_string(),
+    )
+    filters = [
+        Check.batch_id == batch.id,
+        cast_reason(),
+        ~cast(Check.reason_codes, String).contains("source_conflict"),
+        Check.label_price.is_not(None),
+        Check.cash_price.is_not(None),
+        Check.label_price != Check.cash_price,
+        source == price_list,
+    ]
+    if direction == "cash_higher":
+        filters.append(Check.cash_price > Check.label_price)
+    elif direction == "cash_lower":
+        filters.append(Check.cash_price < Check.label_price)
+    checks = list(await session.scalars(select(Check).where(*filters)))
+    events = []
+    identifiers = [row.id for row in checks]
+    for start in range(0, len(identifiers), 400):
+        chunk = identifiers[start : start + 400]
+        events.extend(
+            await session.scalars(select(CheckEvent).where(CheckEvent.check_id.in_(chunk)))
+        )
+    composed = compose_incident_timeline(
+        checks,
+        events,
+        price_list=price_list,
+        direction=direction,
+        window_start=window_start,
+        period_start=period_start,
+        period_end=period_end,
+        offset=offset,
+        limit=limit,
+    )
+    if composed is None:
+        raise DerivedMissing("Группа не найдена в выбранном периоде")
+    composed["id"] = token
+    composed["timezone"] = batch.timezone
+    return composed
 
 
 async def quality_map(session: AsyncSession, batch: Batch) -> dict:

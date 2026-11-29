@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import service
 from .demo import router as demo_router
+from .replay import ReplayQueryError, parse_replay_moment
 from .export import stream_checks, workbook
 from .files import Storage, storage_writable
 from .inputs import MAX_BYTES, InputError
@@ -42,10 +43,12 @@ from .schemas import (
     ImportJobResult,
     IncidentDetail,
     IncidentPage,
+    IncidentTimeline,
     Page,
     PriorityCheck,
     QualityDetail,
     QualityMap,
+    ReplayResult,
     Risk,
     ShiftPlan,
     StatusUpdate,
@@ -333,6 +336,31 @@ async def incident(
         raise HTTPException(404, str(error)) from error
 
 
+@batches.get("/{batch_id}/incidents/{token}/timeline", response_model=IncidentTimeline)
+async def incident_timeline(
+    batch: BatchDependency,
+    token: str,
+    session: Session,
+    date_from: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    date_to: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    offset: Offset = 0,
+    limit: Limit = 50,
+):
+    start, end = _period(batch, date_from, date_to)
+    try:
+        return await service.incident_timeline(
+            session,
+            batch,
+            token,
+            period_start=start,
+            period_end=end,
+            offset=offset,
+            limit=limit,
+        )
+    except service.DerivedMissing as error:
+        raise HTTPException(404, str(error)) from error
+
+
 def _period(batch: Batch, date_from: str | None, date_to: str | None):
     zone = ZoneInfo(batch.timezone)
     start = None
@@ -440,6 +468,25 @@ async def export_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="price-control.csv"'},
     )
+
+
+@checks.get("/{check_id}/replay", response_model=ReplayResult)
+async def replay_check(
+    check_id: UUID,
+    session: Session,
+    as_of: Annotated[str | None, Query()] = None,
+):
+    item = await session.get(Check, check_id)
+    if item is None:
+        raise HTTPException(404, "Проверка не найдена")
+    batch = await session.get(Batch, item.batch_id)
+    if batch is None or not batch.published:
+        raise HTTPException(404, "Загрузка не найдена")
+    try:
+        moment = parse_replay_moment(as_of, batch.as_of)
+    except ReplayQueryError as error:
+        raise HTTPException(422, str(error)) from error
+    return await service.check_replay(session, item, batch, moment)
 
 
 @checks.get("/{check_id}", response_model=CheckDetail)
