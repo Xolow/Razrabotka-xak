@@ -17,6 +17,7 @@ from price_control.batch_import import (
     _check_partition,
     _cutoff_for_attempt,
     _implicit_manifest_cutoff,
+    _is_participant_manifest,
     _manifest_period,
     _manifest_print_delay,
     complaint_marks,
@@ -179,6 +180,18 @@ def test_cross_part_complaint_dedup_uses_normalized_timestamp_payload(tmp_path: 
     assert marks == {"b": {2: "duplicate"}}
 
 
+def test_invalid_complaint_identifier_does_not_poison_cross_part_dedup(tmp_path: Path):
+    manifest = _write_complaint_manifest(
+        tmp_path,
+        {
+            "a": ["C1,-1,P1,2026-04-01T10:00:00Z,Text"],
+            "b": ["C1,S1,P1,2026-04-01T10:00:00Z,Text"],
+            "c": ["C1,S1,P1,2026-04-01T10:00:00Z,Text"],
+        },
+    )
+    assert complaint_marks(manifest, tmp_path) == {"c": {2: "duplicate"}}
+
+
 def test_cross_part_complaint_conflict_marks_all_versions_only(tmp_path: Path):
     manifest = _write_complaint_manifest(
         tmp_path,
@@ -244,6 +257,8 @@ def test_manifest_period_is_auto_recognized_for_exact_single_part_and_bounded_fo
         }
     }
 
+    assert _is_participant_manifest(by_part)
+    assert not _is_participant_manifest({"other": {}})
     assert _manifest_period({}, by_part) == PARTICIPANT_PERIOD
     assert _manifest_period(
         {"observation_from": "2026-04-03", "observation_to": "2026-04-10"}, by_part

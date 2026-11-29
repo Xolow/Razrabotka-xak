@@ -155,10 +155,18 @@ async def upload(
 
 
 @batches.get("", response_model=Page[BatchResult])
-async def list_batches(session: Session, offset: Offset = 0, limit: Limit = 50):
+async def list_batches(
+    session: Session,
+    offset: Offset = 0,
+    limit: Limit = 50,
+    order: Literal["uploaded_at", "as_of"] = "uploaded_at",
+):
     statement = select(Batch).where(*service.visible_batch_conditions())
+    ordering = (Batch.uploaded_at.desc(), Batch.id)
+    if order == "as_of":
+        ordering = (Batch.as_of.desc(), *ordering)
     items = await session.scalars(
-        statement.order_by(Batch.uploaded_at.desc(), Batch.id).offset(offset).limit(limit)
+        statement.order_by(*ordering).offset(offset).limit(limit)
     )
     return {
         "items": list(items),

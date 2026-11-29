@@ -52,18 +52,21 @@ def test_supplied_csv_headers_row_counts_and_dates(participant_sources):
 
 
 def test_supplied_data_parses_with_reproducible_quality_counts(participant_dataset):
-    accepted = {"labels": 57_769, "cash_prices": 57_569, "complaints": 14_069}
+    accepted = {"labels": 51_735, "cash_prices": 51_711, "complaints": 12_912}
     assert {kind: len(getattr(participant_dataset, kind)) for kind in HEADERS} == accepted
     issues = Counter((issue.source, issue.code) for issue in participant_dataset.issues)
     assert issues == {
-        ("labels", "invalid_value"): 52_734,
-        ("labels", "conflict"): 4_596,
-        ("labels", "duplicate"): 346,
-        ("cash_prices", "invalid_value"): 39_240,
-        ("cash_prices", "conflict"): 3_857,
-        ("cash_prices", "duplicate"): 490,
+        ("labels", "invalid_value"): 53_978,
+        ("labels", "invalid_identifier"): 12_721,
+        ("labels", "conflict"): 2_672,
+        ("labels", "duplicate"): 342,
+        ("cash_prices", "invalid_value"): 40_535,
+        ("cash_prices", "invalid_identifier"): 12_660,
+        ("cash_prices", "conflict"): 1_867,
+        ("cash_prices", "duplicate"): 477,
         ("complaints", "invalid_value"): 6_381,
-        ("complaints", "conflict"): 1_978,
+        ("complaints", "invalid_identifier"): 3_168,
+        ("complaints", "conflict"): 1_453,
         ("complaints", "duplicate"): 871,
     }
     assert any(
@@ -78,12 +81,18 @@ def test_supplied_data_parses_with_reproducible_quality_counts(participant_datas
         assert {date(1900, 1, 1), date(2026, 4, 1), date(2026, 4, 21), date(2099, 12, 31)} <= dates
 
 
-def test_supplied_prices_change_when_the_cash_version_becomes_active(participant_dataset):
-    cutoff = datetime(2026, 4, 1, 10, tzinfo=MOSCOW)
-    pair = ("101", "00045036")
+@pytest.fixture(scope="module")
+def calculated_case(participant_sources):
+    return calculate(participant_sources, MOSCOW.key, None, 120)
+
+
+def test_supplied_prices_change_when_the_label_version_becomes_active(calculated_case):
+    dataset, _ = calculated_case
+    cutoff = datetime(2026, 4, 1, 7, 30, tzinfo=MOSCOW)
+    pair = ("111", "45185")
 
     def current(as_of):
-        result = analyze(participant_dataset, as_of=as_of)
+        result = analyze(dataset, as_of=as_of)
         [finding] = [
             finding
             for finding in result.findings
@@ -92,24 +101,33 @@ def test_supplied_prices_change_when_the_cash_version_becomes_active(participant
         return finding
 
     before = current(cutoff - timedelta(microseconds=1))
-    assert before.reason_codes == ("cash_price_missing",)
-    assert before.label_price == Decimal("1723.99")
-    assert before.cash_price is None
+    assert "price_difference" in before.reason_codes
+    assert before.label_price == Decimal("1511.99")
+    assert before.cash_price == Decimal("1491.99")
 
     after = current(cutoff)
-    assert after.reason_codes == ("price_difference",)
-    assert after.cash_price == Decimal("1733.99")
-    assert after.cash_price - after.label_price == Decimal("10.00")
-    assert after.risk == "high"
-    assert after.started_at == after.cash_active_from == cutoff
+    assert "price_difference" in after.reason_codes
+    assert after.cash_price == Decimal("1491.99")
+    assert after.cash_price - after.label_price == Decimal("5.00")
+    assert after.started_at == cutoff
 
 
-def test_supplied_data_calculation_uses_the_case_observation_period(participant_sources):
-    dataset, result = calculate(participant_sources, MOSCOW.key, None, 120)
+def test_supplied_data_calculation_uses_the_case_observation_period(calculated_case):
+    dataset, result = calculated_case
     assert result.as_of.astimezone(MOSCOW) == datetime(
         2026, 4, 21, 23, 59, 59, 999999, tzinfo=MOSCOW
     )
-    assert len(result.findings) == 12_763
+    assert len(result.findings) == 4_517
+    actual_rows = dataset.labels + dataset.cash_prices + dataset.complaints
+    assert {row.store_id for row in actual_rows} == {str(code) for code in range(101, 116)}
+    assert {row.product_id for row in actual_rows} == {str(code) for code in range(45001, 45301)}
+    assert {row.label_type for row in dataset.labels} == {"regular", "promo"}
+    assert Counter(issue.field for issue in dataset.issues if issue.code == "invalid_identifier") == {
+        "store_id": 15_358,
+        "product_id": 16_648,
+        "case_id": 294,
+    }
+    assert all(finding.store_id.isdecimal() and 101 <= int(finding.store_id) <= 115 for finding in result.findings)
     assert Counter(
         issue.field for issue in dataset.issues if issue.code == "outside_observation_period"
     ) == {

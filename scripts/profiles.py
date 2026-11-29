@@ -51,12 +51,18 @@ def write_case(output: Path, seed: int = 42) -> None:
     from price_control.participant_data import (
         PARTICIPANT_PERIOD,
         participant_data_dir,
+        participant_period_from_hashes,
         read_participant_sources,
     )
 
     sources = read_participant_sources(participant_data_dir())
     period = PARTICIPANT_PERIOD
-    dataset = parse_sources(sources, timezone="Europe/Moscow", period=period)
+    participant = participant_period_from_hashes(
+        {kind: hashlib.sha256(payload).hexdigest() for kind, (_, payload) in sources.items()}
+    ) is not None
+    dataset = parse_sources(
+        sources, timezone="Europe/Moscow", period=period, participant=participant
+    )
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError("Каталог вывода не пуст; выберите новый пустой каталог")
     output.mkdir(parents=True, exist_ok=True)

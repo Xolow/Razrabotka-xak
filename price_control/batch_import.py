@@ -27,7 +27,14 @@ from price_control.analysis import (
     _price_block_times,
     analyze,
 )
-from price_control.inputs import HEADERS, Dataset, _date, _string, parse_part_files
+from price_control.inputs import (
+    HEADERS,
+    Dataset,
+    _date,
+    _string,
+    normalize_identifier,
+    parse_part_files,
+)
 from price_control.observation import (
     MAX_UNBOUNDED_DAYS,
     ObservationPeriod,
@@ -72,7 +79,7 @@ class _HashedCsvLines:
             yield raw.decode("utf-8-sig" if line_number == 0 else "utf-8")
 
 
-MANIFEST_IMPORT_REVISION = 3
+MANIFEST_IMPORT_REVISION = 4
 
 
 def fingerprint_manifest(
@@ -84,9 +91,7 @@ def fingerprint_manifest(
 ) -> str:
     if period is None:
         try:
-            period = make_period(
-                manifest.get("observation_from"), manifest.get("observation_to")
-            )
+            period = make_period(manifest.get("observation_from"), manifest.get("observation_to"))
         except ValueError as exc:
             raise ManifestError(str(exc)) from exc
     if as_of:
@@ -145,13 +150,21 @@ def load_manifest(path: Path) -> tuple[dict, Path]:
     return manifest, path.parent
 
 
+def _is_participant_manifest(by_part: dict[str, dict[str, dict]]) -> bool:
+    if len(by_part) != 1:
+        return False
+    only_part = next(iter(by_part.values()))
+    return (
+        participant_period_from_hashes({kind: item["sha256"] for kind, item in only_part.items()})
+        is not None
+    )
+
+
 def _manifest_period(
     manifest: dict, by_part: dict[str, dict[str, dict]]
 ) -> ObservationPeriod | None:
     try:
-        requested = make_period(
-            manifest.get("observation_from"), manifest.get("observation_to")
-        )
+        requested = make_period(manifest.get("observation_from"), manifest.get("observation_to"))
         known = None
         if len(by_part) == 1:
             only_part = next(iter(by_part.values()))
@@ -198,6 +211,7 @@ def complaint_marks(
     *,
     needed_parts: set[str] | None = None,
     period: ObservationPeriod | None = None,
+    participant: bool = False,
 ) -> dict[str, dict[int, str]]:
     """Find cross-part duplicate/conflicting cases with bounded in-memory state.
 
@@ -248,6 +262,10 @@ def complaint_marks(
                                 if field != "complaint_time"
                             ):
                                 continue
+                            for field in ("store_id", "product_id"):
+                                cleaned[field] = normalize_identifier(
+                                    raw[field], field, participant=participant
+                                )
                             complaint_time = _date(raw["complaint_time"], zone)
                         except (TypeError, ValueError, OverflowError):
                             continue
@@ -337,10 +355,15 @@ def _implicit_manifest_cutoff(
     *,
     as_of: datetime | None = None,
     period: ObservationPeriod | None = None,
+    participant: bool = False,
 ) -> tuple[datetime, dict[str, dict[int, str]]]:
     """Resolve the cutoff and validate an unbounded cross-part observation span."""
     # A single part can deduplicate in the ordinary parser and retain identical diagnostics.
-    marks = complaint_marks(manifest, root, period=period) if len(parts) > 1 else {}
+    marks = (
+        complaint_marks(manifest, root, period=period, participant=participant)
+        if len(parts) > 1
+        else {}
+    )
     latest: datetime | None = None
     first_day = last_day = None
     timezone = manifest.get("timezone") or "Europe/Moscow"
@@ -352,6 +375,7 @@ def _implicit_manifest_cutoff(
             part_id=part,
             complaint_marks=marks.get(part) or None,
             period=period,
+            participant=participant,
         )
         _check_partition(dataset, part, manifest)
         validate_observations(dataset, timezone, as_of=as_of, period=period)
@@ -386,15 +410,14 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
     all_parts = group_parts(manifest)
     timezone = manifest.get("timezone") or "Europe/Moscow"
     period = _manifest_period(manifest, by_part)
+    participant = _is_participant_manifest(by_part)
     delay = _manifest_print_delay(manifest)
     as_of_text = manifest.get("as_of") or ""
     requested_cutoff = datetime.fromisoformat(as_of_text) if as_of_text else None
     if requested_cutoff is not None and requested_cutoff.utcoffset() is None:
         raise ManifestError("as_of в манифесте должен содержать смещение часового пояса")
     try:
-        validate_observations(
-            Dataset(), timezone, as_of=requested_cutoff, period=period
-        )
+        validate_observations(Dataset(), timezone, as_of=requested_cutoff, period=period)
     except ValueError as exc:
         raise ManifestError(str(exc)) from exc
     # Fingerprint the requested snapshot. For an implicit cutoff, reuse the
@@ -430,6 +453,7 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 all_parts,
                 as_of=requested_cutoff,
                 period=period,
+                participant=participant,
             )
         elif period is not None and requested_cutoff is None and persisted_cutoff is None:
             effective_cutoff = period.cutoff(ZoneInfo(timezone))
@@ -491,7 +515,7 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
             precomputed_marks
             if precomputed_marks is not None
             else complaint_marks(
-                manifest, root, needed_parts=pending_parts, period=period
+                manifest, root, needed_parts=pending_parts, period=period, participant=participant
             )
             if pending_parts and len(all_parts) > 1
             else {}
@@ -510,6 +534,7 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 cutoff=effective_cutoff,
                 marks=marks.get(part, {}),
                 period=period,
+                participant=participant,
             )
         await _publish(engine, batch_id, job_id)
         return str(batch_id)
@@ -541,6 +566,7 @@ async def _import_part(engine: Database, **kwargs) -> None:
                 part_id=kwargs["part"],
                 complaint_marks=kwargs["marks"] or None,
                 period=kwargs["period"],
+                participant=kwargs["participant"],
             )
             _check_partition(dataset, kwargs["part"], kwargs["manifest"])
             try:

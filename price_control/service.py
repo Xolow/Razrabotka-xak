@@ -40,7 +40,7 @@ from .features import (
 from .features import heatmap as build_heatmap
 from .inputs import Dataset, InputError, parse_sources
 from .observation import ObservationPeriod, validate_observations
-from .participant_data import observation_period_for_sources
+from .participant_data import observation_period_for_sources, participant_period_for_sources
 from .quality_detail import read_quality_detail
 from .replay import replay_slice
 from .rules import (
@@ -168,7 +168,9 @@ def prepare_dataset(
     as_of: datetime | None,
     period: ObservationPeriod | None,
 ) -> Dataset:
-    dataset = parse_sources(sources, timezone, period=period)
+    dataset = parse_sources(
+        sources, timezone, period=period, participant=participant_period_for_sources(sources) is not None
+    )
     try:
         validate_observations(dataset, timezone, as_of=as_of, period=period)
     except ValueError as error:

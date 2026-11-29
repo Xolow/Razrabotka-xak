@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -108,6 +109,14 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_UNCOMPRESSED = 100 * 1024 * 1024
 MAX_ROWS = 100_000
 MAX_COLUMNS = 100
+IDENTIFIER_FIELDS = {"store_id", "product_id", "case_id"}
+PLACEHOLDERS = {"null", "unknown", "none", "n/a", "nan"}
+IDENTIFIER_FORMAT = re.compile(r"[^\W_]+(?:[-_][^\W_]+)*")
+PARTICIPANT_CODES = {
+    "store_id": {str(number) for number in range(101, 116)},
+    "product_id": {str(number) for number in range(45001, 45301)},
+}
+PARTICIPANT_LABEL_TYPES = {"regular": "regular", "promo": "promo", "акция": "promo"}
 
 
 def _rows(filename: str, data: bytes):
@@ -172,6 +181,26 @@ def _string(value):
     return str(value).strip()
 
 
+def normalize_identifier(value, field: str, *, participant: bool = False) -> str:
+    cleaned = _string(value)
+    if not cleaned:
+        raise ValueError("Required value is missing")
+    if (
+        len(cleaned) > 255
+        or cleaned.casefold() in PLACEHOLDERS
+        or isinstance(value, bool)
+        or IDENTIFIER_FORMAT.fullmatch(cleaned) is None
+        or (cleaned.isdecimal() and not cleaned.strip("0"))
+    ):
+        raise ValueError("Expected a valid identifier")
+    if participant and field in PARTICIPANT_CODES:
+        canonical = cleaned.lstrip("0")
+        if canonical not in PARTICIPANT_CODES[field]:
+            raise ValueError("Identifier is outside the participant catalog")
+        return canonical
+    return cleaned
+
+
 def _money(value):
     try:
         number = Decimal(_string(value).replace(",", "."))
@@ -216,6 +245,7 @@ def parse_sources(
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
     period: ObservationPeriod | None = None,
+    participant: bool = False,
 ) -> Dataset:
     if set(sources) != set(HEADERS):
         raise InputError("Exactly labels, cash_prices and complaints sources are required")
@@ -229,6 +259,7 @@ def parse_sources(
         part_id=part_id,
         complaint_marks=complaint_marks,
         period=period,
+        participant=participant,
     )
 
 
@@ -239,6 +270,7 @@ def parse_tables(
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
     period: ObservationPeriod | None = None,
+    participant: bool = False,
 ) -> Dataset:
     """Validate already split rows. `tables` maps a source name to `(line, cells)`."""
     if set(tables) != set(HEADERS):
@@ -249,7 +281,7 @@ def parse_tables(
         raise InputError(f"Unknown timezone: {timezone}") from exc
     dataset = Dataset(part_id=part_id)
     for name, headers in HEADERS.items():
-        _ingest(dataset, name, headers, tables[name], tz, complaint_marks, period)
+        _ingest(dataset, name, headers, tables[name], tz, complaint_marks, period, participant)
     return dataset
 
 
@@ -260,6 +292,7 @@ def parse_part_files(
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
     period: ObservationPeriod | None = None,
+    participant: bool = False,
 ) -> Dataset:
     """Read one manifest part from CSV paths. An omitted source contains no rows."""
     tables = {
@@ -272,6 +305,7 @@ def parse_part_files(
         part_id=part_id,
         complaint_marks=complaint_marks,
         period=period,
+        participant=participant,
     )
 
 
@@ -289,10 +323,6 @@ def _csv_table(path: Path) -> list[tuple[int, list]]:
         raise
     except (UnicodeDecodeError, csv.Error, OSError) as exc:
         raise InputError(f"{path.name}: invalid UTF-8 CSV: {exc}") from exc
-
-
-def _known_pair(pair) -> bool:
-    return all(part and len(part) <= 255 and "\x00" not in part for part in pair)
 
 
 def remember_price_block(dataset: Dataset, pair: tuple[str, str], event: PriceBlockEvent) -> None:
@@ -330,7 +360,7 @@ def _outside_period(dataset, name, number, field) -> None:
     )
 
 
-def _ingest(dataset, name, headers, rows, tz, complaint_marks, period) -> None:
+def _ingest(dataset, name, headers, rows, tz, complaint_marks, period, participant) -> None:
     nonempty = [(number, row) for number, row in rows if any(_string(value) for value in row)]
     if not nonempty:
         raise InputError(f"{name}: missing headers")
@@ -346,13 +376,7 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks, period) -> None:
         raw = {
             key: values[index] if index < len(values) else None for key, index in indexes.items()
         }
-        pair = (_string(raw.get("store_id")), _string(raw.get("product_id")))
         mark = complaint_marks.get(number) if name == "complaints" and complaint_marks else None
-        if mark is not None and period is None:
-            _record_complaint_mark(
-                dataset, number, mark, _string(raw["case_id"]), conflicting_cases
-            )
-            continue
         parsed = {}
         invalid = False
         for key in headers:
@@ -362,19 +386,28 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks, period) -> None:
                     parsed[key] = None
                 elif not _string(value):
                     raise ValueError("Required value is missing")
+                elif key in IDENTIFIER_FIELDS:
+                    parsed[key] = normalize_identifier(value, key, participant=participant)
                 elif key in ("price_label", "cash_price"):
                     parsed[key] = _money(value)
                 elif key in ("changed_at", "printed_at", "active_from", "complaint_time"):
                     parsed[key] = _date(value, tz)
                 else:
                     cleaned = _string(value)
+                    if key != "text" and cleaned.casefold() in PLACEHOLDERS:
+                        raise ValueError("Required value is missing")
+                    if participant and key == "label_type":
+                        cleaned = PARTICIPANT_LABEL_TYPES.get(cleaned.casefold())
+                        if cleaned is None:
+                            raise ValueError("Expected a regular or promotional label type")
                     maximum = 32767 if key == "text" else 128 if key == "label_type" else 255
                     if "\x00" in cleaned or len(cleaned) > maximum:
                         raise ValueError(f"Expected text up to {maximum} characters without NUL")
                     parsed[key] = cleaned
             except (ValueError, OverflowError) as exc:
+                code = "invalid_identifier" if key in IDENTIFIER_FIELDS and _string(value) else "invalid_value"
                 dataset.issues.append(
-                    Issue(name, number, key, "invalid_value", str(exc), dataset.part_id)
+                    Issue(name, number, key, code, str(exc), dataset.part_id)
                 )
                 if key == "printed_at":
                     parsed[key] = None
@@ -389,8 +422,9 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks, period) -> None:
             if print_time is not None and not period.contains(print_time, tz):
                 _outside_period(dataset, name, number, "printed_at")
                 parsed["printed_at"] = None
+        pair = (parsed.get("store_id"), parsed.get("product_id"))
         if invalid:
-            if name != "complaints" and _known_pair(pair):
+            if name != "complaints" and all(pair):
                 remember_price_block(
                     dataset,
                     pair,

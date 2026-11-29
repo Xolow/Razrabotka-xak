@@ -409,28 +409,6 @@ button:not(:disabled) {
   display: none;
 }
 
-#connection-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-#connection-state::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #ffffff73;
-}
-
-#connection-state[data-state="ready"]::before {
-  background: #7dcea0;
-}
-
-#connection-state[data-state="error"]::before {
-  background: var(--danger);
-}
-
 .topbar-actions {
   display: flex;
   flex: 1 1 auto;
@@ -1937,6 +1915,12 @@ input[type="number"]::-webkit-inner-spin-button {
   border-top: 1px solid #ffffff0f;
 }
 
+.batch-number {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .batch-summary {
   display: grid;
   gap: 4px;
@@ -2394,8 +2378,12 @@ input[type="number"]::-webkit-inner-spin-button {
 
   .table-frame td:first-child,
   .table-frame td:last-child,
-  .checks-table td:nth-child(6) {
+  .checks-table td:nth-child(7) {
     grid-column: 1 / -1;
+  }
+
+  .checks-table td:first-child {
+    grid-column: auto;
   }
 
   .table-frame td:has(.row-menu) {

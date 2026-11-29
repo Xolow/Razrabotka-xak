@@ -70,6 +70,7 @@ test("перемотка одной загрузки и карта инциде�
   await expect(page.locator("#upload-status")).toContainText(/Загрузка завершена|уже есть/, {
     timeout: 60_000,
   });
+  const aprilBatch = await page.locator("#batch-select").inputValue();
 
   await nav(page, "checks").click();
   await selectStore(page, "103");
@@ -155,6 +156,17 @@ test("перемотка одной загрузки и карта инциде�
   const finished = await (
     await page.request.get(`/api/v1/import-jobs/${started.job_id}`)
   ).json();
+  await expect(page.locator("#batch-select")).toHaveValue(finished.batch_id);
+  const cutsInOrder = (values) =>
+    values.indexOf(aprilBatch) >= 0 && values.indexOf(aprilBatch) < values.indexOf(finished.batch_id);
+  const options = await page.locator("#batch-select option").evaluateAll((nodes) => nodes.map((node) => node.value));
+  expect(cutsInOrder(options)).toBe(true);
+  await expect.poll(async () => {
+    const rows = await page.locator("#import-batches .batch-item").evaluateAll(
+      (nodes) => nodes.map((node) => node.dataset.batchId),
+    );
+    return cutsInOrder(rows);
+  }).toBe(true);
   await page.goto(`/?view=overview&batch=${finished.batch_id}`);
   await setControlValue(page.locator("#incident-from"), "2026-01-11");
   await setControlValue(page.locator("#incident-to"), "2026-01-11");

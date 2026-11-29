@@ -50,6 +50,29 @@ def sample(store):
     }
 
 
+def test_batch_history_orders_by_cutoff_before_paging(client):
+    files = sample("history-" + uuid4().hex)
+    ids = []
+    for cutoff in (
+        "2026-04-02T10:00:00Z",
+        "2026-01-11T10:00:00Z",
+        "2026-04-01T10:00:00Z",
+    ):
+        response = client.post("/api/v1/batches", files=files, data={"as_of": cutoff})
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+
+    path = "/api/v1/batches"
+    by_upload = client.get(path).json()["items"]
+    assert [row["id"] for row in by_upload if row["id"] in ids] == ids[::-1]
+
+    by_cutoff = client.get(path, params={"order": "as_of", "limit": 200}).json()["items"]
+    assert [row["id"] for row in by_cutoff if row["id"] in ids] == [ids[0], ids[2], ids[1]]
+    offset = next(index for index, row in enumerate(by_cutoff) if row["id"] == ids[2])
+    next_page = client.get(path, params={"order": "as_of", "offset": offset, "limit": 1}).json()
+    assert [row["id"] for row in next_page["items"]] == [ids[2]]
+
+
 def test_upload_to_confirmed_check_and_excel(client):
     assert client.get("/health/ready").json() == {"status": "ready"}
     store = "test-" + uuid4().hex

@@ -39,8 +39,14 @@ def resolve_participant_period(
 def observation_period_for_sources(
     sources: Mapping[str, tuple[str, bytes]], requested: ObservationPeriod | None
 ) -> ObservationPeriod | None:
+    return resolve_participant_period(requested, participant_period_for_sources(sources))
+
+
+def participant_period_for_sources(
+    sources: Mapping[str, tuple[str, bytes]],
+) -> ObservationPeriod | None:
     hashes = {kind: sha256(payload).hexdigest() for kind, (_filename, payload) in sources.items()}
-    return resolve_participant_period(requested, participant_period_from_hashes(hashes))
+    return participant_period_from_hashes(hashes)
 
 
 def participant_data_dir() -> Path:

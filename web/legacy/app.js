@@ -82,6 +82,9 @@ const issueMessages = {
   "Expected a non-negative price fitting NUMERIC(18, 2)":
     "Укажите неотрицательную цену с точностью до копеек.",
   "Expected a valid date and time": "Укажите корректные дату и время.",
+  "Expected a valid identifier": "Некорректный идентификатор, например дробь, отрицательное число или служебное значение.",
+  "Identifier is outside the participant catalog": "Идентификатор отсутствует в справочнике набора участников.",
+  "Expected a regular or promotional label type": "Укажите обычный или акционный тип ценника.",
   "Date outside the observation period": "Дата вне периода наблюдения.",
   outside_observation_period: "Вне периода наблюдения.",
   "Identical duplicate skipped":
@@ -369,7 +372,7 @@ function paintCheckSkeletons() {
   const table = el("check-rows");
   if (!table) return;
   table.setAttribute("aria-busy", "true");
-  table.replaceChildren(tableSkeletons(8, 6));
+  table.replaceChildren(tableSkeletons(9, 6));
 }
 
 function paintImportSkeletons() {
@@ -1586,13 +1589,6 @@ function batchPath(suffix = "", batch = state.batch) {
   return `${api}/batches/${encodeURIComponent(batch.id)}${suffix}`;
 }
 
-function connection(value, label) {
-  const target = el("connection-state");
-  target.dataset.state = value;
-  const caption = target.querySelector("[data-connection-label]") ?? target;
-  caption.textContent = label;
-}
-
 function formatDate(value, timeZone = state.batch?.timezone) {
   if (!value) return "—";
   const date = new Date(value);
@@ -1639,11 +1635,27 @@ function rememberedBatch() {
   }
 }
 
+function compareBatchTime(a, b) {
+  const compareTime = (left, right) => {
+    const fraction = (time) => Number((time.match(/\.(\d+)/)?.[1] ?? "").padEnd(6, "0"));
+    return Date.parse(right) - Date.parse(left) || fraction(right) - fraction(left);
+  };
+  return compareTime(a.as_of, b.as_of) ||
+    compareTime(a.uploaded_at, b.uploaded_at) || a.id.localeCompare(b.id);
+}
+
+function batchChoices() {
+  const batches = state.latestBatches.map((id) => state.batches.get(id)).filter(Boolean);
+  if (state.batch && !batches.some((batch) => batch.id === state.batch.id)) {
+    batches.push(state.batch);
+    batches.sort(compareBatchTime);
+  }
+  return batches;
+}
+
 function renderBatchSelect() {
   const selected = state.batch;
-  const options = state.latestBatches.map((id) => state.batches.get(id));
-  if (selected && !state.latestBatches.includes(selected.id))
-    options.unshift(selected);
+  const options = batchChoices();
   batchSelect.replaceChildren(
     ...(options.length
       ? options.map((batch) =>
@@ -1943,8 +1955,9 @@ function resultRows(item, row) {
   }
 }
 
-function renderCheck(item) {
+function renderCheck(item, number) {
   const row = node("tr");
+  cell(row, integer.format(number));
   cell(row, bubble(item.risk, riskNames));
   cell(row, pair(item.store_id, item.product_id));
   resultRows(item, row);
@@ -2021,7 +2034,7 @@ async function loadChecks({ preserve = false } = {}) {
       state.checkOffset = Math.floor((body.total - 1) / pageSize) * pageSize;
       return loadChecks();
     }
-    table.replaceChildren(...body.items.map(renderCheck));
+    table.replaceChildren(...body.items.map((item, index) => renderCheck(item, body.offset + index + 1)));
     message(
       "check-empty",
       body.items.length
@@ -2113,17 +2126,18 @@ async function loadIssues() {
   }
 }
 
-function renderImport(batch) {
+function renderImport(batch, number) {
   const row = node("article", undefined, "batch-item");
   const selected = batch.id === state.batch?.id;
   row.dataset.batchId = batch.id;
   const count = batch.counts;
   const summary = node("div", undefined, "batch-summary");
   summary.append(
-    pair(formatDate(batch.uploaded_at, batch.timezone), batch.id),
+    node("span", `№ ${integer.format(number)}`, "batch-number"),
+    pair(`Срез ${formatDate(batch.as_of, batch.timezone)} · ${batch.timezone}`, batch.id),
     node(
       "small",
-      `Срез ${formatDate(batch.as_of, batch.timezone)} · ${batch.timezone}`,
+      `Загружено ${formatDate(batch.uploaded_at, batch.timezone)}`,
       "table-secondary",
     ),
     node(
@@ -2138,7 +2152,7 @@ function renderImport(batch) {
     "aria-label",
     selected
       ? "Эта загрузка выбрана"
-      : `Выбрать загрузку от ${formatDate(batch.uploaded_at, batch.timezone)}`,
+      : `Выбрать загрузку со срезом ${formatDate(batch.as_of, batch.timezone)}`,
   );
   select.addEventListener("click", () => setBatch(batch, { show: "imports" }));
   row.append(summary, select);
@@ -2162,13 +2176,13 @@ async function loadImportHistory() {
 
   try {
     const { body } = await request(
-      `${api}/batches?offset=${state.importOffset}&limit=${pageSize}`,
+      `${api}/batches?order=as_of&offset=${state.importOffset}&limit=${pageSize}`,
       { signal: controller.signal },
     );
     if (!activeLookup("imports", controller)) return;
     cancelSkeleton("imports");
     for (const batch of body.items) state.batches.set(batch.id, batch);
-    table.replaceChildren(...body.items.map(renderImport));
+    table.replaceChildren(...body.items.map((batch, index) => renderImport(batch, body.offset + index + 1)));
     message(
       "import-history-empty",
       body.items.length ? "" : "Загрузок пока нет.",
@@ -2191,10 +2205,10 @@ async function loadImportHistory() {
 }
 
 async function loadLatestBatches(preferredId) {
-  const { body } = await request(`${api}/batches?limit=50`);
+  const { body } = await request(`${api}/batches?order=as_of&limit=50`);
   state.latestBatches = body.items.map((batch) => batch.id);
   for (const batch of body.items) state.batches.set(batch.id, batch);
-  let selected = state.batches.get(preferredId);
+  let selected = body.items.find((batch) => batch.id === preferredId);
   if (!selected && preferredId && /^[0-9a-f-]{36}$/i.test(preferredId)) {
     try {
       selected = (
@@ -2859,10 +2873,9 @@ function jobStatusText(job) {
 }
 
 async function openFinishedJob(job) {
-  const { body } = await request(`${api}/batches/${encodeURIComponent(job.batch_id)}`);
-  state.batches.set(body.id, body);
+  const body = await loadLatestBatches(job.batch_id);
+  if (body?.id !== job.batch_id) throw new Error("Загрузка не найдена.");
   state.importOffset = 0;
-  if (!state.latestBatches.includes(body.id)) state.latestBatches.unshift(body.id);
   setBatch(body, { show: "imports" });
   uploadForm.reset();
   message(
@@ -2961,7 +2974,6 @@ async function upload(event) {
   setMutationBusy(true);
   try {
     const { body: job, status } = await request(`${api}/import-jobs`, { method: "POST", body });
-    connection("ready", "Сервис доступен");
     message("upload-status", status === 202 ? "Файлы приняты. Ждём обработку на сервере." : jobStatusText(job));
     if (job.status === "succeeded" && job.batch_id) {
       rememberJob(null);
@@ -3300,11 +3312,7 @@ function fillCompareSelects() {
   const previousSelect = el("compare-previous");
   const currentSelect = el("compare-current");
   if (!previousSelect || !currentSelect) return;
-  const batches = state.latestBatches
-    .map((id) => state.batches.get(id))
-    .filter(Boolean);
-  if (state.batch && !batches.some((batch) => batch.id === state.batch.id))
-    batches.unshift(state.batch);
+  const batches = batchChoices();
   const savedPrevious = previousSelect.value;
   const savedCurrent = currentSelect.value;
   const choices = batches.length
@@ -4200,7 +4208,6 @@ async function initialize() {
   bindActions();
   renderView();
   setMutationBusy(true);
-  connection("loading", "Подключаемся");
   scheduleSkeleton("boot", paintBootSkeletons);
   try {
     const batch = await loadLatestBatches(rememberedBatch());
@@ -4210,12 +4217,10 @@ async function initialize() {
       loadImportHistory();
       resumeJob();
     }
-    connection("ready", "Сервис доступен");
   } catch (error) {
     cancelSkeleton("boot");
     renderBatchSelect();
     renderOverview(null);
-    connection("error", "Нет связи");
     message("global-error", error.message);
     if (state.view === "checks") loadChecks();
   } finally {

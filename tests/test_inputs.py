@@ -1,10 +1,12 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from openpyxl import Workbook
 
-from price_control.inputs import InputError, parse_sources
+from price_control.inputs import HEADERS, InputError, parse_sources
 from scripts.generate_data import generate
 
 
@@ -60,6 +62,43 @@ def test_bad_rows_conflicts_and_duplicates_block_pairs():
     assert len(result.labels) == 1
     assert {issue.code for issue in result.issues} == {"duplicate", "conflict", "invalid_value"}
     assert result.blocked_positions == {("s", "p"), ("s", "q")}
+
+
+def test_invalid_identifiers_never_create_pairs_in_csv_or_xlsx():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(HEADERS["cash_prices"])
+    sheet.append((101, 45001, 12, "2026-01-01", "PL-1"))
+    sheet.append((101.5, 45001, 12, "2026-01-01", "PL-1"))
+    sheet.append((101, "UNKNOWN", 12, "2026-01-01", "PL-1"))
+    sheet.append(("STORE-1", "P_1", 12, "2026-01-01", "PL-1"))
+    binary = BytesIO()
+    workbook.save(binary)
+    data = sources(
+        labels=(
+            "store_id,product_id,price_label,label_type,changed_at,printed_at,source\n"
+            "-1,45001,10,regular,2026-01-01,,test\n"
+            "000,45001,10,regular,2026-01-01,,test\n"
+            "101,45001,10,regular,2026-01-01,,test\n"
+        ),
+        complaints=(
+            "case_id,store_id,product_id,complaint_time,text\n"
+            "C-1,101.5,45001,2026-01-01,bad store\n"
+            "NULL,101,45001,2026-01-01,bad complaint\n"
+            "C-1,101,45001,2026-01-01,valid complaint\n"
+        ),
+    )
+    data["cash_prices"] = ("cash.xlsx", binary.getvalue())
+    result = parse_sources(data)
+    assert [(row.store_id, row.product_id) for row in result.labels] == [("101", "45001")]
+    assert {(row.store_id, row.product_id) for row in result.cash_prices} == {
+        ("101", "45001"),
+        ("STORE-1", "P_1"),
+    }
+    assert [row.case_id for row in result.complaints] == ["C-1"]
+    assert not result.blocked_positions
+    assert len(result.issues) == 6
+    assert {issue.code for issue in result.issues} == {"invalid_identifier"}
 
 
 def test_structure_errors():

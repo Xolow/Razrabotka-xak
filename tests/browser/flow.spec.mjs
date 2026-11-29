@@ -112,6 +112,7 @@ test("загрузка, карточка проверки, история и в�
   await expect(
     page.locator(`#import-batches [data-batch-id="${batch.id}"]`),
   ).toContainText("Выбрана");
+  await expect(page.locator("#import-batches .batch-number").first()).toHaveText("№ 1");
   await nav(page, "overview").click();
   await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
   await page.locator(`#store-rows .row-menu-trigger[data-store-id="${store}"]`).click();
@@ -123,6 +124,7 @@ test("загрузка, карточка проверки, история и в�
   await page.locator("#check-filters button[type=submit]").click();
   const row = page.locator("#check-rows tr").filter({ hasText: "P-42" });
   await expect(row).toHaveCount(1);
+  await expect(row.locator("td").first()).toHaveText(/№\s*1$/);
   await row.locator(".row-menu-trigger").click();
   await page.getByRole("menuitem", { name: "Открыть" }).click();
 
@@ -181,21 +183,21 @@ test("интерфейс открывается на узком экране б�
   ).toBeVisible();
   await page.locator("#batch-select + .custom-select .custom-select-trigger").click();
   await page.getByRole("option", { name: new RegExp(batch.id.slice(0, 6)) }).click();
-  const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
-  await expect(storeTrigger).toBeVisible();
-  expect(
-    await storeTrigger.boundingBox().then((box) => box.x + box.width),
-  ).toBeLessThanOrEqual(390);
+  const storeTrigger = page.locator(`#store-rows .row-menu-trigger[data-store-id="${store}"]`);
+  await expect.poll(async () => {
+    const box = await storeTrigger.boundingBox();
+    return box ? box.x + box.width : Infinity;
+  }).toBeLessThanOrEqual(390);
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
   await storeTrigger.click();
   await page.getByRole("menuitem", { name: "Смотреть проверки" }).click();
   const checkTrigger = page.locator("#check-rows .row-menu-trigger").first();
-  await expect(checkTrigger).toBeVisible();
-  expect(
-    await checkTrigger.boundingBox().then((box) => box.x + box.width),
-  ).toBeLessThanOrEqual(390);
+  await expect.poll(async () => {
+    const box = await checkTrigger.boundingBox();
+    return box ? box.x + box.width : Infinity;
+  }).toBeLessThanOrEqual(390);
 
   await nav(page, "imports").click();
   await expect(
@@ -230,10 +232,10 @@ test("исходные CSV участников загружаются и отк
   const result = await (await page.request.get(`/api/v1/import-jobs/${job.job_id}`)).json();
   const stats = `/api/v1/batches/${result.batch_id}`;
   const batch = await (await page.request.get(stats)).json();
-  expect(batch.counts.labels).toBe(55454);
-  expect(batch.counts.cash_prices).toBe(55150);
-  expect(batch.counts.complaints).toBe(13748);
-  expect(batch.counts.import_issues).toBe(121121);
+  expect(batch.counts.labels).toBe(47651);
+  expect(batch.counts.cash_prices).toBe(48868);
+  expect(batch.counts.complaints).toBe(11729);
+  expect(batch.counts.import_issues).toBe(155150);
   expect(new Date(batch.as_of).toISOString()).toBe("2026-04-21T20:59:59.999Z");
   for (const endpoint of ["heatmap", "quality"]) {
     const response = await page.request.get(`${stats}/${endpoint}`);
@@ -242,6 +244,9 @@ test("исходные CSV участников загружаются и отк
     expect(result.days).toHaveLength(21);
     expect(result.days[0]).toBe("2026-04-01");
     expect(result.days[20]).toBe("2026-04-21");
+    expect(result.rows.map((row) => row.store_id).sort()).toEqual(
+      Array.from({ length: 15 }, (_, index) => String(101 + index)),
+    );
   }
   await expect(page.locator("#batch-select")).toHaveValue(batch.id);
   await nav(page, "overview").click();
@@ -250,6 +255,11 @@ test("исходные CSV участников загружаются и отк
   await page.getByRole("button", { name: "Качество данных", exact: true }).click();
   await expect(heatmap.getByRole("button", { name: /покрытие/i }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Демо-данные" })).toHaveCount(0);
+  await nav(page, "checks").click();
+  const firstCheck = page.locator("#check-rows tr").first().locator("td").first();
+  await expect(firstCheck).toHaveText(/№\s*1$/);
+  await page.locator("#check-next").click();
+  await expect(firstCheck).toHaveText(/№\s*26$/);
 });
 
 test("границы периода задаются вместе и передаются включительно", async ({ page }) => {
