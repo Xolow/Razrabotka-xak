@@ -11,6 +11,7 @@ from .inputs import CashRow, Dataset, LabelRow
 
 Position = tuple[str, str]
 PROMO_TYPES = frozenset({"promo", "promotion", "промо", "акция", "акционный", "акционная"})
+ANALYSIS_REVISION = 2
 PRINT_CODES = frozenset({"print_late", "print_pending", "print_time_invalid"})
 
 
@@ -49,6 +50,7 @@ class _Event:
     label: LabelRow | None = None
     cash: CashRow | None = None
     complaint_ids: list[str] = field(default_factory=list)
+    price_blocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,7 +164,14 @@ def _finding(
     )
 
 
-def _last_observation(dataset: Dataset) -> datetime:
+def _price_block_times(dataset: Dataset) -> dict[Position, list[datetime]]:
+    times = dict(dataset.block_times)
+    for position, blocks in dataset.price_blocks.items():
+        times[position] = [block.occurred_at for block in blocks if block.occurred_at is not None]
+    return times
+
+
+def _last_observation(dataset: Dataset, block_times: dict[Position, list[datetime]]) -> datetime:
     observation_times = [row.changed_at for row in dataset.labels]
     observation_times.extend(
         row.printed_at
@@ -171,11 +180,12 @@ def _last_observation(dataset: Dataset) -> datetime:
     )
     observation_times.extend(row.active_from for row in dataset.cash_prices)
     observation_times.extend(row.complaint_time for row in dataset.complaints)
+    observation_times.extend(moment for times in block_times.values() for moment in times)
     return max(observation_times, default=datetime(1970, 1, 1, tzinfo=UTC))
 
 
 def _timeline(
-    dataset: Dataset, cutoff: datetime, delay: timedelta
+    dataset: Dataset, cutoff: datetime, delay: timedelta, block_times: dict[Position, list[datetime]]
 ) -> dict[Position, dict[datetime, _Event]]:
     timeline = defaultdict(lambda: defaultdict(_Event))
     for row in dataset.labels:
@@ -195,6 +205,10 @@ def _timeline(
             timeline[(row.store_id, row.product_id)][row.complaint_time].complaint_ids.append(
                 row.case_id
             )
+    for position, times in block_times.items():
+        for moment in times:
+            if moment <= cutoff:
+                timeline[position][moment].price_blocked = True
     return timeline
 
 
@@ -210,16 +224,23 @@ def analyze(
         raise ValueError("print_delay_minutes is out of range") from exc
     if as_of is not None and as_of.utcoffset() is None:
         raise ValueError("as_of must include a timezone offset")
-    cutoff = (_last_observation(dataset) if as_of is None else as_of).astimezone(UTC)
+    block_times = _price_block_times(dataset)
+    cutoff = (_last_observation(dataset, block_times) if as_of is None else as_of).astimezone(UTC)
     result = Analysis(cutoff, [], set(), set())
 
-    for position, events in sorted(_timeline(dataset, cutoff, delay).items()):
+    for position, events in sorted(_timeline(dataset, cutoff, delay, block_times).items()):
         label = cash = episode = None
         previous_complaints: set[str] = set()
-        blocked = position in dataset.blocked_positions
+        price_blocks = dataset.price_blocks.get(position)
+        blocked = (
+            any(block.occurred_at is None for block in price_blocks)
+            if price_blocks
+            else position in dataset.blocked_positions and not block_times.get(position)
+        )
         for moment, event in sorted(events.items()):
             label = event.label or label
             cash = event.cash or cash
+            blocked = blocked or event.price_blocked
             state = _evidence(label, cash, blocked, moment, delay)
             if state.promo and state.cash is not None:
                 result.promo_positions.add(position)

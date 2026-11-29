@@ -240,6 +240,7 @@ class PairBlock(Base):
     store_id: Mapped[str] = mapped_column(String(255), nullable=False)
     product_id: Mapped[str] = mapped_column(String(255), nullable=False)
     reasons: Mapped[str] = mapped_column(String(64), nullable=False)
+    events: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("batch_id", "store_id", "product_id", name="uq_pair_block"),
@@ -296,6 +297,8 @@ class ManifestPart(Base):
     part_key: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text)
+    counts: Mapped[dict | None] = mapped_column(JSON)
+    metrics: Mapped[dict | None] = mapped_column(JSON)
 
     __table_args__ = (UniqueConstraint("job_id", "part_key", name="uq_manifest_part"),)
 

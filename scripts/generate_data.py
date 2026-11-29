@@ -31,8 +31,8 @@ def generate_rows(seed: int = 42) -> dict[str, list[list[object]]]:
     rng = random.Random(seed)
     rows = {name: [] for name in HEADERS}
     start = datetime(2026, 1, 5, 8)
-    for store in range(1, 4):
-        for product in range(1, 61):
+    for store in range(1, 6):
+        for product in range(1, 151):
             store_id, product_id = f"S{store:03}", f"P{product:04}"
             for day in range(7):
                 date = start + timedelta(days=day)
@@ -79,70 +79,28 @@ def generate_rows(seed: int = 42) -> dict[str, list[list[object]]]:
 
 
 def _append_demo_scenarios(rows) -> None:
-    """Small, fixed stories for the incident rule, the shift plan and data quality.
-
-    Dates stay inside 5–11 January 2026 so the original seven-day demo span holds.
-    """
+    """Add current incident and shift-plan stories using the shared demo catalog."""
     from zoneinfo import ZoneInfo
 
     from price_control.rules import window_bounds
 
     zone = ZoneInfo("Europe/Moscow")
-    anchor = datetime(2026, 1, 6, 15, 0, tzinfo=zone)
-    start, end = window_bounds(anchor, 60)
-
-    def local(moment: datetime) -> datetime:
-        return moment.astimezone(zone).replace(tzinfo=None)
-
-    inside = [local(start + timedelta(minutes=5 + 8 * index)) for index in range(5)]
-    outside = local(end)
-    stamp = datetime(2026, 1, 6, 9, 0)
-    later = datetime(2026, 1, 6, 18, 0)
-    for index, store in enumerate(("I01", "I02", "I03", "I04", "I05")):
-        label = 100.0
-        rows["labels"].append([store, "W01", label, "regular", inside[index], inside[index] + timedelta(minutes=20), "synthetic"])
-        rows["cash_prices"].append([store, "W01", 120.0, inside[index], "PL-WAVE"])
-    rows["labels"].append(["I01", "W01", 110.0, "regular", inside[0] + timedelta(minutes=10), inside[0] + timedelta(minutes=30), "synthetic"])
-    rows["labels"].append(["I06", "W01", 100.0, "regular", inside[0], inside[0] + timedelta(minutes=20), "synthetic"])
-    rows["cash_prices"].append(["I06", "W01", 120.0, inside[0], "PL-OTHER"])
-    rows["labels"].append(["I07", "W01", 100.0, "regular", inside[1], inside[1] + timedelta(minutes=20), "synthetic"])
-    rows["cash_prices"].append(["I07", "W01", 80.0, inside[1], "PL-WAVE"])
-    rows["labels"].append(["I08", "W01", 100.0, "regular", outside, outside + timedelta(minutes=20), "synthetic"])
-    rows["cash_prices"].append(["I08", "W01", 120.0, outside, "PL-WAVE"])
-    rows["complaints"].append(
-        [
-            "WAVE-1",
-            "I01",
-            "W01",
-            inside[0] + timedelta(hours=1),
-            'Покупатель сказал: «цена не та», и добавил "кавычки".\nВторая строка.',
-        ]
-    )
-    for index in range(1, 13):
-        product = f"A{index:02d}"
-        rows["labels"].append(["PLAN", product, 100.0, "regular", stamp, stamp + timedelta(minutes=20), "synthetic"])
-        rows["cash_prices"].append(["PLAN", product, 180.0 - index, stamp, "PL-PLAN"])
-    rows["labels"].append(["PLAN", "A01", 105.0, "regular", stamp + timedelta(hours=2), stamp + timedelta(hours=2, minutes=20), "synthetic"])
-    rows["complaints"].append(["PLAN-A01", "PLAN", "A01", stamp + timedelta(hours=1), "Нужно проверить ценник"])
-    rows["labels"].append(["PLAN", "A14", 100.0, "regular", stamp, stamp + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["PLAN", "A14", 150.0, stamp, "PL-PLAN"])
-    rows["labels"].append(["PLAN", "A14", 100.0, "regular", later, later + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["PLAN", "A14", 100.0, later, "PL-PLAN"])
-    noon = datetime(2026, 1, 6, 10, 0)
-    rows["labels"].append(["Q1", "QA", 10.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q1", "QB", 10.0, noon, "PL-Q"])
-    rows["labels"].append(["Q1", "QC", 15.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q1", "QC", 15.0, noon, "PL-Q"])
-    rows["cash_prices"].append(["Q1", "QC", 16.0, noon, "PL-Q"])
-    rows["labels"].append(["Q1", "QD", 20.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q1", "QD", 20.0, noon, "PL-Q"])
-    rows["labels"].append(["Q2", "R1", 30.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q2", "R1", 30.0, noon, "PL-Q"])
-    rows["labels"].append(["Q2", "R2", 40.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q2", "R2", 40.0, noon, "PL-Q"])
-    eighth = datetime(2026, 1, 8, 10, 0)
-    rows["labels"].append(["Q3", "Z1", 50.0, "regular", eighth, eighth + timedelta(minutes=15), "synthetic"])
-    rows["cash_prices"].append(["Q3", "Z1", 50.0, eighth, "PL-Q"])
+    anchor = datetime(2026, 1, 11, 15, 0, tzinfo=zone)
+    start, _end = window_bounds(anchor, 60)
+    for index in range(5):
+        store = f"S{index + 1:03}"
+        stamp = (start + timedelta(minutes=5 + 8 * index)).astimezone(zone).replace(tzinfo=None)
+        rows["labels"].append([store, "P0150", 100.0, "regular", stamp, stamp + timedelta(minutes=20), "synthetic"])
+        rows["cash_prices"].append([store, "P0150", 120.0, stamp, "PL-WAVE"])
+        if index == 0:
+            rows["complaints"].append(["WAVE-1", store, "P0150", stamp + timedelta(hours=1),
+                                       'Покупатель сказал: «цена не та», и добавил "кавычки".\nВторая строка.'])
+    stamp = datetime(2026, 1, 11, 9, 0)
+    for index in range(11, 23):
+        product = f"P{index:04}"
+        rows["labels"].append(["S001", product, 100.0, "regular", stamp, stamp + timedelta(minutes=20), "synthetic"])
+        rows["cash_prices"].append(["S001", product, 180.0 - index, stamp, "PL-PLAN"])
+    rows["complaints"].append(["PLAN-P0011", "S001", "P0011", stamp + timedelta(hours=1), "Нужно проверить ценник"])
 
 
 def generate_sources(seed: int = 42) -> dict[str, tuple[str, bytes]]:
@@ -185,9 +143,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--profile", choices=("case", "demo", "large"), default="demo")
-    parser.add_argument("--stores", type=int)
-    parser.add_argument("--products", type=int)
-    parser.add_argument("--days", type=int)
+    parser.add_argument("--stores", type=int, default=5, help="Магазины для large, по умолчанию 5")
+    parser.add_argument(
+        "--products", type=int, default=150, help="Уникальные товары для large, по умолчанию 150"
+    )
+    parser.add_argument("--days", type=int, default=7, help="Дни для large, по умолчанию 7")
     parser.add_argument("--start", help="Дата начала ГГГГ-ММ-ДД, для large по умолчанию 2026-04-01")
     parser.add_argument("--daily-update-percent", type=float, default=1.0)
     args = parser.parse_args()
@@ -208,9 +168,9 @@ def main() -> None:
         write_large(
             args.output,
             seed=args.seed,
-            stores=args.stores or 15,
-            products=args.products or 300_000,
-            days=args.days or 20,
+            stores=args.stores,
+            products=args.products,
+            days=args.days,
             start=start,
             daily_update_percent=args.daily_update_percent,
         )

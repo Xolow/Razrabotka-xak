@@ -4,21 +4,23 @@ from datetime import UTC, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from price_control.features import heatmap
 from price_control.service import _heatmap_aggregated
 from price_control.storage import Batch, Check, Database, SourceRow
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 AS_OF = datetime(2026, 4, 3, 12, tzinfo=MOSCOW)
-TEST_URL = "postgresql+asyncpg://price:price_control_local@127.0.0.1:5432/price_control_test"
 
 
 def _moment(day: int, hour: int) -> datetime:
     return datetime(2026, 4, day, hour, tzinfo=MOSCOW)
 
 
-async def test_aggregated_heatmap_matches_the_python_rule():
-    engine = Database(TEST_URL)
+@pytest.mark.integration
+async def test_aggregated_heatmap_matches_the_python_rule(manifest_test_database_url):
+    engine = Database(manifest_test_database_url)
     batch_id = None
     try:
         async with engine.sessions() as session:

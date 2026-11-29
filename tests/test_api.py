@@ -125,6 +125,43 @@ def test_upload_to_confirmed_check_and_excel(client):
         book.close()
 
 
+def test_quality_includes_dated_invalid_pair_and_pages_without_losing_total(client):
+    store = "quality-" + uuid4().hex
+    created = client.post(
+        "/api/v1/batches",
+        files=sample(store),
+        data={"as_of": "2026-04-01T09:30:00Z"},
+    )
+    assert created.status_code == 201, created.text
+    path = f"/api/v1/batches/{created.json()['id']}/quality"
+    cell = client.get(path).json()["rows"][0]["cells"][0]
+    assert (cell["observed"], cell["comparable"], cell["invalid"]) == (2, 1, 1)
+    response = client.get(
+        path + "/pairs",
+        params={"store_id": store, "day": "2026-04-01", "reason": "invalid", "limit": 1},
+    )
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["total"] == cell["invalid"]
+    assert detail["items"][0]["product_id"] == "P2"
+    assert detail["items"][0]["block_events"] == [
+        {
+            "reason": "invalid",
+            "source": "labels",
+            "row_number": 4,
+            "occurred_at": "2026-04-01T08:00:00Z",
+            "part_id": "",
+        }
+    ]
+    outside = client.get(
+        path + "/pairs",
+        params={"store_id": store, "day": "2026-04-01", "offset": 2, "limit": 1},
+    )
+    assert outside.status_code == 200, outside.text
+    assert outside.json()["total"] == 2
+    assert outside.json()["items"] == []
+
+
 def test_timeline_priority_map_and_comparison(client):
     store = "map-" + uuid4().hex
     files = sample(store)
@@ -148,7 +185,11 @@ def test_timeline_priority_map_and_comparison(client):
     assert item["cash_minus_label"] == "10.00"
 
     priority = client.get(path + "/priority", params={"store_id": store}).json()
-    assert [row["id"] for row in priority] == [item["id"]]
+    assert [(row["product_id"], row["risk"]) for row in priority] == [
+        ("P1", "high"),
+        ("P2", "medium"),
+    ]
+    assert priority[0]["id"] == item["id"]
 
     heatmap = client.get(path + "/heatmap").json()
     cell = next(

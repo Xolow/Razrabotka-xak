@@ -17,7 +17,6 @@ from price_control.storage import Batch, Database, PairState
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 AS_OF = datetime(2026, 4, 2, 12, tzinfo=MOSCOW)
-TEST_URL = "postgresql+asyncpg://price:price_control_local@127.0.0.1:5432/price_control_test"
 
 
 def _snapshot(**kwargs):
@@ -120,8 +119,8 @@ async def _write(session, batch, part, labels, cash_rows, check):
 
 
 @pytest.fixture
-async def pair_batch():
-    engine = Database(TEST_URL)
+async def pair_batch(manifest_test_database_url):
+    engine = Database(manifest_test_database_url)
     batch_id = None
     try:
         async with engine.sessions() as session:
@@ -148,6 +147,7 @@ async def pair_batch():
         await engine.close()
 
 
+@pytest.mark.integration
 async def test_repeated_pair_updates_one_database_row(pair_batch):
     session, batch = pair_batch
     first = uuid4()

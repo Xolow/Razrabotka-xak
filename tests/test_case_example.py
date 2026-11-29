@@ -1,4 +1,4 @@
-"""Synthetic case rows. The standard demo stays at 3 stores, 60 products and 7 days."""
+"""The input rows and expected outcomes printed in the case brief."""
 
 from datetime import timedelta
 from decimal import Decimal

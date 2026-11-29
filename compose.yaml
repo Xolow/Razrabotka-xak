@@ -65,6 +65,7 @@ services:
       <<: *app-env
     volumes:
       - imports:/data
+    networks: [data]
     depends_on:
       postgres:
         condition: service_healthy

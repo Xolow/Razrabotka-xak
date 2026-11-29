@@ -11,15 +11,23 @@ import asyncio
 import csv
 import hashlib
 import json
+import sqlite3
+import tempfile
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import func, select, text
 
-from price_control.analysis import analyze
-from price_control.inputs import HEADERS, parse_part_files
+from price_control.analysis import (
+    ANALYSIS_REVISION,
+    _last_observation,
+    _price_block_times,
+    analyze,
+)
+from price_control.inputs import HEADERS, _date, _string, parse_part_files
 from price_control.parts import AUDIT_PART, part_key
 from price_control.service import batch_statistics, write_part
 from price_control.settings import database_url
@@ -30,9 +38,6 @@ from price_control.storage import (
     ImportIssue,
     ManifestJob,
     ManifestPart,
-    PairBlock,
-    PairState,
-    QualityDay,
     SourceRow,
 )
 
@@ -41,7 +46,30 @@ class ManifestError(ValueError):
     pass
 
 
+class _HashedCsvLines:
+    """Yield decoded physical lines while hashing the same bytes once."""
+
+    def __init__(self, binary):
+        self.binary = binary
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def __iter__(self):
+        for raw in self.binary:
+            self.digest.update(raw)
+            self.size += len(raw)
+            yield raw.decode("utf-8")
+
+
+MANIFEST_IMPORT_REVISION = 2
+
+
 def fingerprint_manifest(manifest: dict, timezone: str, as_of: str, delay: int) -> str:
+    if as_of:
+        parsed_as_of = datetime.fromisoformat(as_of)
+        if parsed_as_of.utcoffset() is None:
+            raise ManifestError("as_of в манифесте должен содержать смещение часового пояса")
+        as_of = parsed_as_of.astimezone(UTC).isoformat(timespec="microseconds")
     files = [
         (item["path"], item["sha256"], item["rows"])
         for item in sorted(manifest["files"], key=lambda item: item["path"])
@@ -52,12 +80,35 @@ def fingerprint_manifest(manifest: dict, timezone: str, as_of: str, delay: int) 
             "timezone": timezone,
             "as_of": as_of,
             "print_delay_minutes": delay,
+            "analysis_semantics_version": ANALYSIS_REVISION,
+            "manifest_import_semantics_version": MANIFEST_IMPORT_REVISION,
             "profile_version": manifest.get("profile_version", 1),
+            "partition_scheme": manifest.get("partition_scheme", "hash-v1"),
+            "part_size": manifest.get("part_size"),
+            "buckets": manifest.get("buckets"),
         },
         sort_keys=True,
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _manifest_print_delay(manifest: dict) -> int:
+    value = manifest.get("print_delay_minutes")
+    return 120 if value is None else int(value)
+
+
+def _cutoff_for_attempt(
+    requested: datetime | None,
+    persisted: datetime | None = None,
+    *,
+    now: datetime | None = None,
+) -> datetime:
+    """Choose one UTC cutoff and reuse the stored cutoff on implicit-cutoff resumes."""
+    chosen = requested or persisted or now or datetime.now(UTC)
+    if chosen.utcoffset() is None:
+        raise ManifestError("as_of должен содержать смещение часового пояса")
+    return chosen.astimezone(UTC)
 
 
 def load_manifest(path: Path) -> tuple[dict, Path]:
@@ -69,72 +120,157 @@ def load_manifest(path: Path) -> tuple[dict, Path]:
     return manifest, path.parent
 
 
-def verify_files(manifest: dict, root: Path) -> None:
+def verify_files(manifest: dict, root: Path) -> dict[str, dict[str, dict]]:
+    """Stream-verify files and build O(files) lookup by part and source kind."""
+    by_part: dict[str, dict[str, dict]] = defaultdict(dict)
     for item in manifest["files"]:
+        kind = item.get("kind")
+        if kind not in HEADERS or kind in by_part[item["part_id"]]:
+            raise ManifestError(f"Повтор или неизвестный источник в манифесте: {item.get('path')}")
+        by_part[item["part_id"]][kind] = item
         file_path = root / item["path"]
         if not file_path.is_file():
             raise ManifestError(f"Нет файла {item['path']}")
-        payload = file_path.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
-        if digest != item["sha256"] or len(payload) != item["bytes"]:
-            raise ManifestError(f"Контрольная сумма не сходится: {item['path']}")
-        with file_path.open(encoding="utf-8", newline="") as handle:
-            reader = csv.reader(handle)
+        with file_path.open("rb") as binary:
+            lines = _HashedCsvLines(binary)
+            reader = csv.reader(lines)
             header = next(reader, None)
             if header != list(HEADERS[item["kind"]]):
                 raise ManifestError(f"Неверный заголовок: {item['path']}")
             count = sum(1 for _row in reader)
+        if lines.digest.hexdigest() != item["sha256"] or lines.size != item["bytes"]:
+            raise ManifestError(f"Контрольная сумма не сходится: {item['path']}")
         if count != item["rows"]:
             raise ManifestError(f"Число строк не сходится: {item['path']}")
+    return by_part
 
 
 def group_parts(manifest: dict) -> list[str]:
     return sorted({item["part_id"] for item in manifest["files"]})
 
 
-def complaint_marks(manifest: dict, root: Path) -> dict[str, dict[int, str]]:
-    """The earliest complaint with a case_id is kept. Later copies are marked."""
-    seen: dict[str, tuple] = {}
+def complaint_marks(
+    manifest: dict, root: Path, *, needed_parts: set[str] | None = None
+) -> dict[str, dict[int, str]]:
+    """Find cross-part duplicate/conflicting cases with bounded in-memory state.
+
+    A temporary SQLite index holds one normalized payload per distinct case id.
+    Timestamp parsing follows the ordinary parser, so equivalent offsets compare
+    equal. The returned marks are bounded by duplicate/conflicting rows only.
+    """
     marks: dict[str, dict[int, str]] = defaultdict(dict)
-    files = [item for item in manifest["files"] if item["kind"] == "complaints"]
-    for item in sorted(files, key=lambda entry: entry["path"]):
-        path = root / item["path"]
-        with path.open(encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            for row in reader:
-                number = reader.line_num
-                case_id = (row.get("case_id") or "").strip()
-                payload = tuple((row.get(column) or "").strip() for column in HEADERS["complaints"])
-                if not case_id:
-                    continue
-                if case_id not in seen:
-                    seen[case_id] = (payload, item["part_id"], number)
-                    continue
-                previous, first_part, first_number = seen[case_id]
-                code = "duplicate" if previous == payload else "conflict"
-                marks[item["part_id"]][number] = code
-                if code == "conflict":
-                    marks[first_part][first_number] = "conflict"
+    timezone = manifest.get("timezone") or "Europe/Moscow"
+    zone = ZoneInfo(timezone)
+    with tempfile.TemporaryDirectory(prefix="price-control-dedup-") as temp_dir:
+        db = sqlite3.connect(Path(temp_dir) / "complaints.sqlite3")
+        try:
+            db.execute(
+                "CREATE TABLE seen (case_id TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+                "part_id TEXT NOT NULL, row_number INTEGER NOT NULL)"
+            )
+            db.execute("PRAGMA journal_mode=OFF")
+            db.execute("PRAGMA synchronous=OFF")
+            files = sorted(
+                (item for item in manifest["files"] if item["kind"] == "complaints"),
+                key=lambda entry: entry["path"],
+            )
+            for item in files:
+                path = root / item["path"]
+                with path.open(encoding="utf-8", newline="") as handle:
+                    reader = csv.reader(handle)
+                    header = next(reader, None)
+                    if header != list(HEADERS["complaints"]):
+                        raise ManifestError(f"Неверный заголовок: {item['path']}")
+                    for values in reader:
+                        number = reader.line_num
+                        if not any(str(value).strip() for value in values):
+                            continue
+                        raw = {
+                            field: values[index] if index < len(values) else None
+                            for index, field in enumerate(HEADERS["complaints"])
+                        }
+                        try:
+                            cleaned = {
+                                field: _string(raw[field]) for field in HEADERS["complaints"]
+                            }
+                            if any(not value for value in cleaned.values()):
+                                continue
+                            if any(
+                                "\x00" in value or len(value) > (32767 if field == "text" else 255)
+                                for field, value in cleaned.items()
+                                if field != "complaint_time"
+                            ):
+                                continue
+                            complaint_time = _date(raw["complaint_time"], zone)
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        payload = json.dumps(
+                            [
+                                cleaned["store_id"],
+                                cleaned["product_id"],
+                                complaint_time.isoformat(),
+                                cleaned["text"],
+                            ],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        previous = db.execute(
+                            "SELECT payload, part_id, row_number FROM seen WHERE case_id=?",
+                            (cleaned["case_id"],),
+                        ).fetchone()
+                        if previous is None:
+                            db.execute(
+                                "INSERT INTO seen VALUES (?, ?, ?, ?)",
+                                (cleaned["case_id"], payload, item["part_id"], number),
+                            )
+                            continue
+                        old_payload, first_part, first_number = previous
+                        code = "duplicate" if old_payload == payload else "conflict"
+                        if needed_parts is None or item["part_id"] in needed_parts:
+                            marks[item["part_id"]][number] = code
+                        if code == "conflict" and (
+                            needed_parts is None or first_part in needed_parts
+                        ):
+                            marks[first_part][first_number] = "conflict"
+                db.commit()
+        finally:
+            db.close()
     return marks
 
 
-def _part_files(manifest: dict, root: Path, part: str) -> dict[str, Path]:
-    found = {}
-    for item in manifest["files"]:
-        if item["part_id"] == part:
-            found[item["kind"]] = root / item["path"]
-    for kind in HEADERS:
-        if kind not in found:
-            empty = root / "_empty" / f"{part}-{kind}.csv"
-            empty.parent.mkdir(parents=True, exist_ok=True)
-            if not empty.exists():
-                empty.write_text(",".join(HEADERS[kind]) + "\n", encoding="utf-8")
-            found[kind] = empty
-    return found
+def _part_files(by_part: dict[str, dict[str, dict]], root: Path, part: str) -> dict[str, Path]:
+    return {kind: root / item["path"] for kind, item in by_part.get(part, {}).items()}
 
 
-def _check_partition(dataset, part: str, buckets: int | None) -> None:
-    if part == AUDIT_PART or not buckets:
+def _check_partition(dataset, part: str, manifest: dict) -> None:
+    if part == AUDIT_PART:
+        return
+    scheme = manifest.get("partition_scheme")
+    if scheme == "range-v1":
+        size = int(manifest.get("part_size") or 0)
+        if size <= 0:
+            raise ManifestError("Для partition_scheme=range-v1 нужен положительный part_size")
+        pairs = {
+            (row.store_id, row.product_id)
+            for row in (*dataset.labels, *dataset.cash_prices, *dataset.complaints)
+        }
+        pairs.update(dataset.blocked_positions)
+        pairs.update(dataset.price_blocks)
+        for store_id, product_id in pairs:
+            if product_id == "45002":
+                product_index = 0
+            elif product_id.startswith("P") and product_id[1:].isdigit():
+                product_index = int(product_id[1:])
+            else:
+                raise ManifestError(f"Неизвестный product_id для range-v1: {product_id}")
+            expected = f"R{product_index // size:08d}"
+            if expected != part:
+                raise ManifestError(
+                    f"Пара {store_id}/{product_id} лежит в части {part}, ожидалась {expected}"
+                )
+        return
+    buckets = manifest.get("buckets")
+    if not buckets:
         return
     for row in (*dataset.labels, *dataset.cash_prices, *dataset.complaints):
         expected = part_key(row.store_id, row.product_id, int(buckets))
@@ -142,6 +278,28 @@ def _check_partition(dataset, part: str, buckets: int | None) -> None:
             raise ManifestError(
                 f"Пара {row.store_id}/{row.product_id} лежит в части {part}, ожидалась {expected}"
             )
+
+
+def _implicit_manifest_cutoff(
+    manifest: dict,
+    root: Path,
+    by_part: dict[str, dict[str, dict]],
+    parts: list[str],
+) -> tuple[datetime, dict[str, dict[int, str]]]:
+    """Resolve the same latest accepted event as ordinary `analyze(as_of=None)`."""
+    marks = complaint_marks(manifest, root)
+    latest: datetime | None = None
+    for part in parts:
+        dataset = parse_part_files(
+            _part_files(by_part, root, part),
+            manifest.get("timezone") or "Europe/Moscow",
+            part_id=part,
+            complaint_marks=marks.get(part) or None,
+        )
+        _check_partition(dataset, part, manifest)
+        observed = _last_observation(dataset, _price_block_times(dataset))
+        latest = observed if latest is None or observed > latest else latest
+    return latest or datetime(1970, 1, 1, tzinfo=UTC), marks
 
 
 def test_database_url() -> str:
@@ -152,16 +310,41 @@ def test_database_url() -> str:
 
 async def import_manifest(manifest_path: Path, *, database: str | None = None) -> str:
     manifest, root = load_manifest(manifest_path)
-    verify_files(manifest, root)
+    by_part = verify_files(manifest, root)
+    all_parts = group_parts(manifest)
     timezone = manifest.get("timezone") or "Europe/Moscow"
-    delay = int(manifest.get("print_delay_minutes") or 120)
+    delay = _manifest_print_delay(manifest)
     as_of_text = manifest.get("as_of") or ""
-    key = fingerprint_manifest(manifest, timezone, as_of_text, delay)
-    cutoff = datetime.fromisoformat(as_of_text) if as_of_text else None
-    if cutoff is not None and cutoff.utcoffset() is None:
+    requested_cutoff = datetime.fromisoformat(as_of_text) if as_of_text else None
+    if requested_cutoff is not None and requested_cutoff.utcoffset() is None:
         raise ManifestError("as_of в манифесте должен содержать смещение часового пояса")
+    # Fingerprint the requested snapshot. For an implicit cutoff, reuse the
+    # first attempt's persisted Batch.as_of so identical manifests stay
+    # idempotent and interrupted imports resume at exactly the same instant.
+    key = fingerprint_manifest(manifest, timezone, as_of_text, delay)
     engine = Database(database or test_database_url())
     try:
+        existing_job = None
+        async with engine.sessions() as session:
+            existing = await session.scalar(
+                select(Batch).where(Batch.fingerprint == key, Batch.published.is_(True))
+            )
+            if existing is not None:
+                return str(existing.id)
+            existing_job = await session.scalar(
+                select(ManifestJob).where(ManifestJob.fingerprint == key)
+            )
+            persisted_cutoff = None
+            if existing_job is not None and existing_job.batch_id is not None:
+                existing_batch = await session.get(Batch, existing_job.batch_id)
+                persisted_cutoff = existing_batch.as_of if existing_batch is not None else None
+        precomputed_marks = None
+        if requested_cutoff is None and persisted_cutoff is None:
+            effective_cutoff, precomputed_marks = _implicit_manifest_cutoff(
+                manifest, root, by_part, all_parts
+            )
+        else:
+            effective_cutoff = _cutoff_for_attempt(requested_cutoff, persisted_cutoff)
         async with engine.sessions() as session:
             existing = await session.scalar(
                 select(Batch).where(Batch.fingerprint == key, Batch.published.is_(True))
@@ -174,7 +357,7 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 batch = Batch(
                     fingerprint=key,
                     uploaded_at=now,
-                    as_of=cutoff or now,
+                    as_of=effective_cutoff,
                     print_delay_minutes=delay,
                     timezone=timezone,
                     counts={"import_mode": "manifest", "parts": 0},
@@ -193,25 +376,43 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 )
                 session.add(job)
                 await session.flush()
-                for part in group_parts(manifest):
+                for part in all_parts:
                     session.add(ManifestPart(job_id=job.id, part_key=part, status="pending"))
             batch_id = job.batch_id
             job_id = job.id
+            batch = await session.get(Batch, batch_id)
+            if batch is None:
+                raise ManifestError("Задание манифеста ссылается на отсутствующую загрузку")
+            effective_cutoff = _cutoff_for_attempt(requested_cutoff, batch.as_of)
+            completed_parts = set(
+                await session.scalars(
+                    select(ManifestPart.part_key).where(
+                        ManifestPart.job_id == job_id, ManifestPart.status == "done"
+                    )
+                )
+            )
             await session.commit()
-        marks = complaint_marks(manifest, root)
-        for part in group_parts(manifest):
+        pending_parts = set(all_parts) - completed_parts
+        marks = (
+            precomputed_marks
+            if precomputed_marks is not None
+            else complaint_marks(manifest, root, needed_parts=pending_parts)
+            if pending_parts
+            else {}
+        )
+        for part in sorted(pending_parts):
             await _import_part(
                 engine,
                 job_id=job_id,
                 batch_id=batch_id,
                 manifest=manifest,
+                by_part=by_part,
                 root=root,
                 part=part,
                 timezone=timezone,
                 delay=delay,
-                cutoff=cutoff,
+                cutoff=effective_cutoff,
                 marks=marks.get(part, {}),
-                buckets=manifest.get("buckets"),
             )
         await _publish(engine, batch_id, job_id)
         return str(batch_id)
@@ -222,36 +423,47 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
 async def _import_part(engine: Database, **kwargs) -> None:
     async with engine.sessions() as session:
         part_row = await session.scalar(
-            select(ManifestPart).where(
+            select(ManifestPart)
+            .where(
                 ManifestPart.job_id == kwargs["job_id"],
                 ManifestPart.part_key == kwargs["part"],
             )
+            .with_for_update()
         )
-        if part_row is not None and part_row.status == "done":
+        if part_row is None:
+            raise ManifestError(f"Нет состояния части {kwargs['part']}")
+        if part_row.status == "done":
             return
         batch = await session.get(Batch, kwargs["batch_id"])
         job = await session.get(ManifestJob, kwargs["job_id"])
         try:
-            files = _part_files(kwargs["manifest"], kwargs["root"], kwargs["part"])
+            files = _part_files(kwargs["by_part"], kwargs["root"], kwargs["part"])
             dataset = parse_part_files(
                 files,
                 kwargs["timezone"],
                 part_id=kwargs["part"],
                 complaint_marks=kwargs["marks"] or None,
             )
-            _check_partition(dataset, kwargs["part"], kwargs["buckets"])
+            _check_partition(dataset, kwargs["part"], kwargs["manifest"])
             result = analyze(dataset, as_of=kwargs["cutoff"], print_delay_minutes=kwargs["delay"])
-            await _clear_part(session, batch.id, kwargs["part"])
-            await write_part(session, batch, dataset, result, batch.uploaded_at)
-            stored = dict(job.manifest or {})
-            metrics = dict(stored.get("part_metrics") or {})
-            metrics[kwargs["part"]] = batch_statistics(dataset, result)
-            stored["part_metrics"] = metrics
-            job.manifest = stored
+            await write_part(
+                session,
+                batch,
+                dataset,
+                result,
+                batch.uploaded_at,
+                disjoint_pairs=kwargs["manifest"].get("partition_scheme") == "range-v1",
+            )
+            part_row.counts = {
+                **{kind: len(getattr(dataset, kind)) for kind in HEADERS},
+                "import_issues": len(dataset.issues),
+                "blocked_positions": len(dataset.blocked_positions),
+                "checks": len(result.findings),
+            }
+            part_row.metrics = batch_statistics(dataset, result)
             job.updated_at = datetime.now(UTC)
-            if part_row is not None:
-                part_row.status = "done"
-                part_row.error_message = None
+            part_row.status = "done"
+            part_row.error_message = None
             await session.commit()
             print(f"часть {kwargs['part']} сохранена", flush=True)
         except Exception as exc:
@@ -269,54 +481,68 @@ async def _import_part(engine: Database, **kwargs) -> None:
             raise
 
 
-async def _clear_part(session, batch_id, part: str) -> None:
-    for model in (SourceRow, ImportIssue, Check, QualityDay, PairBlock, PairState):
-        await session.execute(delete(model).where(model.batch_id == batch_id, model.part_id == part))
-
-
 async def _publish(engine: Database, batch_id, job_id) -> None:
     async with engine.sessions() as session:
         batch = await session.get(Batch, batch_id)
         job = await session.get(ManifestJob, job_id)
-        counts = {}
-        for kind in (*HEADERS,):
-            counts[kind] = int(
-                await session.scalar(
-                    select(func.count()).select_from(SourceRow).where(
-                        SourceRow.batch_id == batch_id, SourceRow.kind == kind
-                    )
-                )
-                or 0
-            )
-        counts["import_issues"] = int(
-            await session.scalar(
-                select(func.count()).select_from(ImportIssue).where(ImportIssue.batch_id == batch_id)
-            )
-            or 0
+        parts = await session.stream(
+            select(
+                ManifestPart.part_key,
+                ManifestPart.counts,
+                ManifestPart.metrics,
+            ).where(ManifestPart.job_id == job_id, ManifestPart.status == "done")
         )
-        counts["checks"] = int(
-            await session.scalar(
-                select(func.count()).select_from(Check).where(Check.batch_id == batch_id)
-            )
-            or 0
-        )
-        counts["import_mode"] = "manifest"
-        counts["parts"] = int(
-            await session.scalar(
-                select(func.count()).select_from(ManifestPart).where(
-                    ManifestPart.job_id == job_id, ManifestPart.status == "done"
-                )
-            )
-            or 0
-        )
+        count_names = (*HEADERS, "import_issues", "blocked_positions", "checks")
+        counts = {name: 0 for name in count_names}
         merged: dict[str, dict[str, int]] = {}
-        for stats in (job.manifest or {}).get("part_metrics", {}).values():
+        legacy_metrics = (job.manifest or {}).get("part_metrics", {})
+        legacy_counts = False
+        part_count = 0
+        async for part_key, stored_counts, stored_metrics in parts:
+            part_count += 1
+            part_counts = stored_counts
+            if part_counts is None:
+                # Compatibility for same-revision jobs completed by the earlier
+                # importer, before per-part statistics had dedicated columns.
+                part_counts = {}
+                legacy_counts = True
+            for name in count_names:
+                counts[name] += int(part_counts.get(name, 0))
+            stats = stored_metrics
+            if stats is None:
+                stats = legacy_metrics.get(part_key, {})
             for store, values in stats.items():
                 slot = merged.setdefault(
                     store, {"complaints": 0, "promo_positions": 0, "promo_mismatches": 0}
                 )
                 for name in slot:
                     slot[name] += int(values.get(name, 0))
+        if legacy_counts:
+            for kind in (*HEADERS,):
+                counts[kind] = int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(SourceRow)
+                        .where(SourceRow.batch_id == batch_id, SourceRow.kind == kind)
+                    )
+                    or 0
+                )
+            counts["import_issues"] = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(ImportIssue)
+                    .where(ImportIssue.batch_id == batch_id)
+                )
+                or 0
+            )
+            counts["checks"] = int(
+                await session.scalar(
+                    select(func.count()).select_from(Check).where(Check.batch_id == batch_id)
+                )
+                or 0
+            )
+        counts["import_mode"] = "manifest"
+        counts["parts"] = part_count
         batch.counts = counts
         batch.metrics = merged
         batch.published = True
@@ -332,15 +558,16 @@ async def compare_inserts(database: str, rows: int = 2000) -> dict[str, float]:
     try:
         async with engine.sessions() as session:
             await session.execute(
-                text(
-                    "CREATE TEMP TABLE insert_probe (n integer, note text) ON COMMIT DROP"
-                )
+                text("CREATE TEMP TABLE insert_probe (n integer, note text) ON COMMIT DROP")
             )
             chunk_started = time.perf_counter()
             for offset in range(0, rows, 500):
                 await session.execute(
                     text("INSERT INTO insert_probe (n, note) VALUES (:n, :note)"),
-                    [{"n": index, "note": "batch"} for index in range(offset, min(offset + 500, rows))],
+                    [
+                        {"n": index, "note": "batch"}
+                        for index in range(offset, min(offset + 500, rows))
+                    ],
                 )
             chunk_seconds = time.perf_counter() - chunk_started
             await session.rollback()

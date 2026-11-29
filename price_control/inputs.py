@@ -61,6 +61,15 @@ class Issue:
     part_id: str = ""
 
 
+@dataclass(frozen=True)
+class PriceBlockEvent:
+    reason: str
+    occurred_at: datetime | None
+    source: str
+    row_number: int
+    part_id: str = ""
+
+
 @dataclass
 class Dataset:
     labels: list[LabelRow] = field(default_factory=list)
@@ -72,6 +81,7 @@ class Dataset:
     blocked_conflict: set[tuple[str, str]] = field(default_factory=set)
     block_times: dict[tuple[str, str], list[datetime]] = field(default_factory=dict)
     part_id: str = ""
+    price_blocks: dict[tuple[str, str], list[PriceBlockEvent]] = field(default_factory=dict)
 
 
 HEADERS = {
@@ -240,8 +250,11 @@ def parse_part_files(
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
 ) -> Dataset:
-    """Read one manifest part from CSV paths. Browser size limits do not apply."""
-    tables = {name: _csv_table(files[name]) for name in HEADERS}
+    """Read one manifest part from CSV paths. An omitted source contains no rows."""
+    tables = {
+        name: _csv_table(files[name]) if name in files else [(1, list(columns))]
+        for name, columns in HEADERS.items()
+    }
     return parse_tables(
         tables,
         timezone,
@@ -270,9 +283,15 @@ def _known_pair(pair) -> bool:
     return all(part and len(part) <= 255 and "\x00" not in part for part in pair)
 
 
-def _remember_block(dataset: Dataset, pair, moment: datetime | None) -> None:
-    if moment is not None:
-        dataset.block_times.setdefault(pair, []).append(moment)
+def remember_price_block(dataset: Dataset, pair: tuple[str, str], event: PriceBlockEvent) -> None:
+    dataset.price_blocks.setdefault(pair, []).append(event)
+    dataset.blocked_positions.add(pair)
+    if event.reason == "invalid":
+        dataset.blocked_invalid.add(pair)
+    else:
+        dataset.blocked_conflict.add(pair)
+    if event.occurred_at is not None:
+        dataset.block_times.setdefault(pair, []).append(event.occurred_at)
 
 
 def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
@@ -330,15 +349,11 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
                     invalid = True
         if invalid:
             if name != "complaints" and _known_pair(pair):
-                dataset.blocked_positions.add(pair)
-                dataset.blocked_invalid.add(pair)
-                moment = parsed.get(time_field) if time_field and time_field in parsed else None
-                if moment is None and time_field:
-                    try:
-                        moment = _date(raw.get(time_field), tz)
-                    except (ValueError, OverflowError, TypeError):
-                        moment = None
-                _remember_block(dataset, pair, moment)
+                remember_price_block(
+                    dataset,
+                    pair,
+                    PriceBlockEvent("invalid", parsed.get(time_field), name, number, dataset.part_id),
+                )
             continue
         cls = {"labels": LabelRow, "cash_prices": CashRow, "complaints": ComplaintRow}[name]
         row = cls(**parsed, row_number=number)
@@ -367,9 +382,11 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
                     )
                 )
                 if name != "complaints":
-                    dataset.blocked_positions.add(pair)
-                    dataset.blocked_conflict.add(pair)
-                    _remember_block(dataset, pair, parsed.get(time_field))
+                    remember_price_block(
+                        dataset,
+                        pair,
+                        PriceBlockEvent("conflict", parsed[time_field], name, number, dataset.part_id),
+                    )
                 else:
                     conflicting_cases.add(parsed["case_id"])
             continue

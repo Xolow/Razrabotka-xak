@@ -268,6 +268,14 @@ class QualityMap(BaseModel):
     rows: list[QualityRow]
 
 
+class QualityBlockEvent(BaseModel):
+    reason: Literal["invalid", "conflict"]
+    source: str
+    row_number: int
+    occurred_at: datetime | None = None
+    part_id: str = ""
+
+
 class QualityPair(BaseModel):
     store_id: str
     product_id: str
@@ -280,6 +288,7 @@ class QualityPair(BaseModel):
     cash_row: int | None = None
     part_id: str = ""
     complaints: int = 0
+    block_events: list[QualityBlockEvent] = Field(default_factory=list)
 
 
 class QualityDetail(BaseModel):

@@ -47,9 +47,12 @@ test("демоданные, загрузка, карточка проверки,
   const demoResponse = await demoRequest;
   expect(demoResponse.ok()).toBe(true);
   const demo = await demoResponse.json();
-  expect(demo.counts.labels).toBeGreaterThanOrEqual(1260);
+  expect(demo.counts.labels).toBeGreaterThanOrEqual(5 * 150 * 7);
   await expect(page.locator("#batch-select")).toHaveValue(demo.id);
-  await expect(page.locator("#store-rows tr")).toHaveCount(3);
+  const stores = page.locator("#store-rows");
+  for (const storeId of ["S001", "S002", "S003", "S004", "S005"]) {
+    await expect(stores.getByText(storeId, { exact: true })).toBeVisible();
+  }
   await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
   const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
   const demoStore = await storeTrigger.getAttribute("data-store-id");
@@ -145,6 +148,13 @@ test("демоданные, загрузка, карточка проверки,
   await page.keyboard.press("Escape");
   await expect(details).toBeHidden();
   await nav(page, "overview").click();
+
+  await page.getByRole("button", { name: "Качество данных", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`Магазин ${store}.*покрытие 1 из 2`) }).click();
+  const quality = page.locator("#quality-detail");
+  await quality.getByRole("button", { name: "Некорректные данные: 1" }).click();
+  await expect(quality.getByText("P-43", { exact: true })).toBeVisible();
+  await expect(quality).toContainText("Ценники, строка 3");
 
   const download = page.waitForEvent("download");
   await page.locator("#export-link").click();

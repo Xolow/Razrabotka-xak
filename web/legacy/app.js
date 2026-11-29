@@ -135,7 +135,6 @@ function button(text, style = "ghost") {
 }
 
 let openMenu = null;
-let ignoreMenuScroll = false;
 
 function closeRowMenu() {
   if (!openMenu) return;
@@ -145,15 +144,20 @@ function closeRowMenu() {
   openMenu = null;
 }
 
-function openRowMenu(trigger, panel, { focus = false } = {}) {
-  closeRowMenu();
-  panel.hidden = false;
-  panel.style.visibility = "hidden";
-  panel.style.top = "0px";
-  panel.style.left = "0px";
+function positionRowMenu(trigger, panel) {
+  const rect = trigger.getBoundingClientRect();
+  if (
+    !trigger.isConnected ||
+    rect.bottom <= 0 ||
+    rect.top >= window.innerHeight ||
+    rect.right <= 0 ||
+    rect.left >= window.innerWidth
+  ) {
+    closeRowMenu();
+    return;
+  }
   const width = panel.offsetWidth;
   const height = panel.offsetHeight;
-  const rect = trigger.getBoundingClientRect();
   let top = rect.bottom + 6;
   let left = rect.right - width;
   if (left < 12) left = 12;
@@ -163,16 +167,18 @@ function openRowMenu(trigger, panel, { focus = false } = {}) {
     top = Math.max(12, rect.top - height - 6);
   panel.style.top = `${top}px`;
   panel.style.left = `${left}px`;
-  panel.style.visibility = "";
+}
+
+function openRowMenu(trigger, panel, { focus = false } = {}) {
+  closeRowMenu();
+  panel.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
   trigger.dataset.state = "open";
   openMenu = { trigger, panel };
-  if (!focus) return;
-  ignoreMenuScroll = true;
-  panel.querySelector("button:not(:disabled)")?.focus();
-  setTimeout(() => {
-    ignoreMenuScroll = false;
-  }, 200);
+  positionRowMenu(trigger, panel);
+  if (focus && openMenu) {
+    panel.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+  }
 }
 
 function rowMenu(label, items) {
@@ -1828,6 +1834,7 @@ function openQualityCell(storeId, cell) {
   const panel = el("quality-detail");
   if (!panel) return;
   if (cell.state === "no_data") {
+    startLookup("quality");
     panel.hidden = false;
     panel.replaceChildren(
       node("h3", `${storeId} · ${cell.day}`),
@@ -1835,14 +1842,20 @@ function openQualityCell(storeId, cell) {
     );
     return;
   }
+  loadQualityDetails(storeId, cell);
+}
+
+function loadQualityDetails(storeId, cell, reason = "", offset = 0) {
+  const panel = el("quality-detail");
   panel.hidden = false;
   panel.replaceChildren(node("p", "Загружаем пары…", "empty-state"));
   const controller = startLookup("quality");
-  const query = new URLSearchParams({ store_id: storeId, day: cell.day });
+  const query = new URLSearchParams({ store_id: storeId, day: cell.day, offset });
+  if (reason) query.set("reason", reason);
   request(batchPath(`/quality/pairs?${query}`), { signal: controller.signal })
     .then(({ body }) => {
       if (!activeLookup("quality", controller)) return;
-      renderQualityDetail(body, cell);
+      renderQualityDetail(body, cell, reason);
     })
     .catch((error) => {
       if (error.name === "AbortError" || !activeLookup("quality", controller)) return;
@@ -1850,7 +1863,7 @@ function openQualityCell(storeId, cell) {
     });
 }
 
-function renderQualityDetail(body, cell) {
+function renderQualityDetail(body, cell, reason) {
   const panel = el("quality-detail");
   panel.hidden = false;
   const heading = node(
@@ -1858,20 +1871,12 @@ function renderQualityDetail(body, cell) {
     `${body.store_id} · ${body.day}: ${cell.comparable} из ${cell.observed}, расхождений ${cell.discrepancies}`,
   );
   const reasons = node("div", undefined, "quality-reasons");
-  for (const [key, label] of Object.entries(qualityNames)) {
-    const count = key === "discrepancy" ? cell.discrepancies : cell[key];
+  for (const [key, label] of [["", "Все пары"], ...Object.entries(qualityNames)]) {
+    const count = !key ? cell.observed : key === "discrepancy" ? cell.discrepancies : cell[key];
     if (count === undefined || count === null) continue;
     const link = button(`${label}: ${count}`, "secondary");
-    link.addEventListener("click", () => {
-      const query = new URLSearchParams({
-        store_id: body.store_id,
-        day: body.day,
-        reason: key,
-      });
-      request(batchPath(`/quality/pairs?${query}`)).then(({ body: filtered }) =>
-        renderQualityDetail({ ...filtered, store_id: body.store_id, day: body.day }, cell),
-      );
-    });
+    link.setAttribute("aria-pressed", String(key === reason));
+    link.addEventListener("click", () => loadQualityDetails(body.store_id, cell, key));
     reasons.append(link);
   }
   const list = node("ul", undefined, "compare-list");
@@ -1886,16 +1891,37 @@ function renderQualityDetail(body, cell) {
         `${qualityNames[item.primary] || item.primary}. ${names}. Ценник, строка ${item.label_row ?? "—"}; касса, строка ${item.cash_row ?? "—"}${item.part_id ? `, часть ${item.part_id}` : ""}.`,
       ),
     );
+    for (const event of item.block_events ?? []) {
+      const reference = [`${sourceNames[event.source] || event.source}, строка ${event.row_number}`];
+      if (event.part_id) reference.push(`часть ${event.part_id}`);
+      if (event.occurred_at) reference.push(formatDate(event.occurred_at));
+      row.append(node("p", `${qualityNames[event.reason]} · ${reference.join(" · ")}`));
+    }
     list.append(row);
   }
   const note = node(
     "p",
-    body.total > body.items.length
-      ? `Показаны ${body.items.length} из ${body.total}.`
+    body.items.length
+      ? `Пары ${body.offset + 1}–${body.offset + body.items.length} из ${body.total}.`
       : `Пар в выборке: ${body.total}.`,
     "muted",
   );
   panel.replaceChildren(heading, reasons, note, list);
+  if (body.total > body.limit) {
+    const navigation = node("div", undefined, "quality-reasons");
+    const previous = button("Назад", "secondary");
+    previous.disabled = body.offset === 0;
+    previous.addEventListener("click", () =>
+      loadQualityDetails(body.store_id, cell, reason, Math.max(0, body.offset - body.limit)),
+    );
+    const next = button("Далее", "secondary");
+    next.disabled = body.offset + body.limit >= body.total;
+    next.addEventListener("click", () =>
+      loadQualityDetails(body.store_id, cell, reason, body.offset + body.limit),
+    );
+    navigation.append(previous, next);
+    panel.append(navigation);
+  }
 }
 
 async function loadShift() {
@@ -2078,7 +2104,7 @@ function bindActions() {
   document.addEventListener(
     "scroll",
     () => {
-      if (!ignoreMenuScroll) closeRowMenu();
+      if (openMenu) positionRowMenu(openMenu.trigger, openMenu.panel);
     },
     true,
   );

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .features import _bounds, decimal, parse_time, position_kind, priority_key, priority_reasons
+from .inputs import PriceBlockEvent
 
 DEFAULT_WINDOW_MINUTES = 60
 DEFAULT_MIN_STORES = 3
@@ -204,7 +205,20 @@ def _as_decimal(value):
     return decimal(value)
 
 
-def _index_prices(labels, cash_rows, complaints, block_times, cutoff_limit):
+def _quality_blocks(invalid_pairs, conflict_pairs, block_times, price_blocks):
+    blocks = dict(price_blocks or {})
+    for reason, pairs in (("invalid", invalid_pairs), ("conflict", conflict_pairs)):
+        for pair in pairs:
+            if price_blocks and pair in price_blocks:
+                continue
+            times = (block_times or {}).get(pair) or [None]
+            blocks.setdefault(pair, []).extend(
+                PriceBlockEvent(reason, parse_time(moment), "", 0) for moment in times
+            )
+    return blocks
+
+
+def _index_prices(labels, cash_rows, complaints, price_blocks, cutoff_limit):
     grouped: dict[tuple[str, str], dict] = defaultdict(
         lambda: {"labels": [], "cash": [], "complaints": []}
     )
@@ -229,12 +243,11 @@ def _index_prices(labels, cash_rows, complaints, block_times, cutoff_limit):
             continue
         key = (_attr(row, "store_id"), _attr(row, "product_id"))
         grouped[key]["complaints"].append((moment, row))
-    for pair, times in (block_times or {}).items():
+    for pair, blocks in price_blocks.items():
         grouped[pair]
-        for moment in times:
-            instant = parse_time(moment)
-            if instant is not None and instant <= cutoff_limit:
-                moments.append(instant)
+        for block in blocks:
+            if block.occurred_at is not None and block.occurred_at <= cutoff_limit:
+                moments.append(block.occurred_at)
     return grouped, moments
 
 
@@ -246,6 +259,7 @@ def quality_snapshot(
     invalid_pairs: set[tuple[str, str]],
     conflict_pairs: set[tuple[str, str]],
     block_times: dict[tuple[str, str], list[datetime]] | None = None,
+    price_blocks: dict[tuple[str, str], list[PriceBlockEvent]] | None = None,
     timezone: str,
     as_of: datetime,
     part_id: str = "",
@@ -253,9 +267,8 @@ def quality_snapshot(
     """Measured store-day cells. Days without observations are omitted."""
     zone = ZoneInfo(timezone)
     cutoff_limit = parse_time(as_of)
-    grouped, moments = _index_prices(labels, cash_rows, complaints, block_times, cutoff_limit)
-    for pair in set(invalid_pairs) | set(conflict_pairs):
-        grouped[pair]
+    blocks = _quality_blocks(invalid_pairs, conflict_pairs, block_times, price_blocks)
+    grouped, moments = _index_prices(labels, cash_rows, complaints, blocks, cutoff_limit)
     if not moments:
         return []
     first = min(moments).astimezone(zone).date()
@@ -268,9 +281,7 @@ def quality_snapshot(
         if cutoff >= start:
             by_store: dict[str, list[dict]] = defaultdict(list)
             for pair, bucket in grouped.items():
-                if not _observed(bucket, pair, cutoff, block_times):
-                    continue
-                item = _classify(pair, bucket, cutoff, invalid_pairs, conflict_pairs, part_id)
+                item = _classify(pair, bucket, cutoff, blocks.get(pair, ()), part_id)
                 if item is not None:
                     by_store[pair[0]].append(item)
             for store_id, items in by_store.items():
@@ -288,6 +299,7 @@ def quality_pairs_at(
     invalid_pairs: set[tuple[str, str]],
     conflict_pairs: set[tuple[str, str]],
     block_times: dict[tuple[str, str], list[datetime]] | None = None,
+    price_blocks: dict[tuple[str, str], list[PriceBlockEvent]] | None = None,
     timezone: str,
     as_of: datetime,
     store_id: str,
@@ -299,36 +311,17 @@ def quality_pairs_at(
     cutoff = min(parse_time(as_of), end - timedelta(microseconds=1))
     if cutoff < start:
         return []
-    grouped, _moments = _index_prices(labels, cash_rows, complaints, block_times, cutoff)
-    for pair in set(invalid_pairs) | set(conflict_pairs):
-        if pair[0] == store_id:
-            grouped[pair]
+    blocks = _quality_blocks(invalid_pairs, conflict_pairs, block_times, price_blocks)
+    grouped, _moments = _index_prices(labels, cash_rows, complaints, blocks, cutoff)
     items = []
     for pair, bucket in grouped.items():
-        if pair[0] != store_id or not _observed(bucket, pair, cutoff, block_times):
+        if pair[0] != store_id:
             continue
-        item = _classify(pair, bucket, cutoff, invalid_pairs, conflict_pairs, part_id)
+        item = _classify(pair, bucket, cutoff, blocks.get(pair, ()), part_id)
         if item is not None:
             items.append(item)
     items.sort(key=lambda item: (item["primary"], item["product_id"], item["label_row"] or 0))
     return items
-
-
-def _block_visible(pair, block_times, cutoff) -> bool:
-    times = (block_times or {}).get(pair) or []
-    return any(
-        (instant := parse_time(moment)) is not None and instant <= cutoff for moment in times
-    )
-
-
-def _has_price(bucket, cutoff) -> bool:
-    return any(moment <= cutoff for moment, _row in bucket["labels"]) or any(
-        moment <= cutoff for moment, _row in bucket["cash"]
-    )
-
-
-def _observed(bucket, pair, cutoff, block_times) -> bool:
-    return _has_price(bucket, cutoff) or _block_visible(pair, block_times, cutoff)
 
 
 def _latest(entries, cutoff):
@@ -340,20 +333,19 @@ def _latest(entries, cutoff):
     return chosen
 
 
-def _classify(pair, bucket, cutoff, invalid_pairs, conflict_pairs, part_id):
+def _classify(pair, bucket, cutoff, blocks, part_id):
     store_id, product_id = pair
-    invalid = pair in invalid_pairs
-    conflict = pair in conflict_pairs
     label = _latest(bucket["labels"], cutoff)
     cash = _latest(bucket["cash"], cutoff)
-    complaints = [row for moment, row in bucket["complaints"] if moment <= cutoff]
-    if label is None and cash is None and not invalid and not conflict:
+    visible_blocks = [
+        block for block in blocks if block.occurred_at is None or block.occurred_at <= cutoff
+    ]
+    if label is None and cash is None and not any(
+        block.occurred_at is not None for block in visible_blocks
+    ):
         return None
-    reasons = []
-    if invalid:
-        reasons.append("invalid")
-    if conflict:
-        reasons.append("conflict")
+    complaints = [row for moment, row in bucket["complaints"] if moment <= cutoff]
+    reasons = [reason for reason in PRIMARY_ORDER if any(b.reason == reason for b in visible_blocks)]
     if label is None or cash is None:
         reasons.append("missing_price")
     label_price = _as_decimal(_attr(label, "price_label")) if label is not None else None
@@ -374,6 +366,17 @@ def _classify(pair, bucket, cutoff, invalid_pairs, conflict_pairs, part_id):
         "cash_row": None if cash is None else _attr(cash, "row_number"),
         "part_id": _attr(label, "part_id", None) or _attr(cash, "part_id", None) or part_id,
         "complaints": len(complaints),
+        "block_events": [
+            {
+                "source": block.source,
+                "row_number": block.row_number,
+                "occurred_at": block.occurred_at,
+                "reason": block.reason,
+                "part_id": block.part_id or part_id,
+            }
+            for block in visible_blocks
+            if block.source
+        ],
     }
 
 

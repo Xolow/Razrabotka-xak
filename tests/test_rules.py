@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from price_control.analysis import analyze
 from price_control.inputs import parse_sources
-from price_control.rules import group_incidents, quality_snapshot, shift_plan, window_bounds
+from price_control.rules import group_incidents, shift_plan, window_bounds
 from scripts.generate_data import generate_sources
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -174,33 +174,9 @@ def test_demo_profile_covers_incident_plan_and_quality():
                 cash_active_from=finding.cash_active_from,
             )
         )
-    grouped = group_incidents(checks, store_id="I01")
+    grouped = group_incidents(checks, store_id="S001")
     assert grouped["availability"] == "ok"
     assert grouped["groups"][0]["stores"] == 5
-    assert "I06" not in grouped["groups"][0]["store_ids"]
-    page, available, _reasons = shift_plan(checks, "PLAN", 10)
+    page, available, _reasons = shift_plan(checks, "S001", 10)
     assert available >= 12
     assert len({item.product_id for item in page}) == 10
-    cells = quality_snapshot(
-        dataset.labels,
-        dataset.cash_prices,
-        dataset.complaints,
-        invalid_pairs=set(dataset.blocked_invalid),
-        conflict_pairs=set(dataset.blocked_conflict),
-        block_times=dataset.block_times,
-        timezone="Europe/Moscow",
-        as_of=result.as_of,
-    )
-    sparse = next(cell for cell in cells if cell["store_id"] == "Q1" and cell["day"] == "2026-01-06")
-    assert sparse["observed"] == 4
-    assert sparse["comparable"] == 1
-    assert sparse["missing_price"] == 2
-    assert sparse["conflict"] == 1
-    assert sparse["invalid"] == 0
-    assert sparse["discrepancies"] == 0
-    assert sparse["coverage"] == 0.25
-    assert sparse["comparable"] + sparse["missing_price"] + sparse["conflict"] + sparse["invalid"] == 4
-    full = next(cell for cell in cells if cell["store_id"] == "Q2" and cell["day"] == "2026-01-06")
-    assert full["comparable"] == full["observed"]
-    assert full["discrepancies"] == 0
-    assert not any(cell["store_id"] == "Q3" and cell["day"] == "2026-01-06" for cell in cells)

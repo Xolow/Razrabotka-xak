@@ -10,11 +10,11 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import String, case, cast, distinct, func, select, text, tuple_, update
+from sqlalchemy import String, case, cast, distinct, func, insert, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .analysis import Analysis, analyze
+from .analysis import ANALYSIS_REVISION, Analysis, analyze
 from .features import (
     _bounds,
     build_timeline,
@@ -25,6 +25,7 @@ from .features import (
 )
 from .features import heatmap as build_heatmap
 from .inputs import Dataset, parse_sources
+from .quality_detail import read_quality_detail
 from .rules import (
     DEFAULT_MIN_STORES,
     DEFAULT_WINDOW_MINUTES,
@@ -37,7 +38,6 @@ from .rules import (
     merge_pair_snapshot,
     pair_snapshots,
     parse_incident_token,
-    quality_pairs_at,
     quality_snapshot,
     shift_plan,
 )
@@ -95,6 +95,7 @@ def fingerprint(
 ) -> str:
     digest = sha256()
     args = [
+        str(ANALYSIS_REVISION),
         timezone,
         str(print_delay_minutes),
         cutoff.astimezone(UTC).isoformat() if cutoff else "",
@@ -215,10 +216,19 @@ async def _copy_source_rows(session, batch: Batch, dataset: Dataset) -> None:
             "data",
         ],
         format="csv",
+        force_not_null=["part_id"],
     )
 
 
-async def write_part(session, batch: Batch, dataset: Dataset, result: Analysis, detected_at: datetime) -> None:
+async def write_part(
+    session,
+    batch: Batch,
+    dataset: Dataset,
+    result: Analysis,
+    detected_at: datetime,
+    *,
+    disjoint_pairs: bool = False,
+) -> None:
     """Insert one part into an existing batch. The caller owns the transaction."""
     await _copy_source_rows(session, batch, dataset)
     session.add_all(ImportIssue(batch_id=batch.id, **asdict(issue)) for issue in dataset.issues)
@@ -253,7 +263,7 @@ async def write_part(session, batch: Batch, dataset: Dataset, result: Analysis, 
         checks.append(check)
         session.add(check)
     await session.flush()
-    await _store_derived(session, batch, dataset, result, checks)
+    await _store_derived(session, batch, dataset, result, checks, disjoint_pairs=disjoint_pairs)
 
 
 def _pair_state_dict(row: PairState) -> dict:
@@ -285,7 +295,7 @@ async def _pair_states_for(session, batch_id, keys: list[tuple[str, str]]) -> di
     return found
 
 
-async def _store_derived(session, batch, dataset, result, checks) -> None:
+async def _store_derived(session, batch, dataset, result, checks, *, disjoint_pairs=False) -> None:
     """Quality cells, block reasons and comparison snapshots for this part."""
     cells = quality_snapshot(
         dataset.labels,
@@ -294,6 +304,7 @@ async def _store_derived(session, batch, dataset, result, checks) -> None:
         invalid_pairs=set(dataset.blocked_invalid),
         conflict_pairs=set(dataset.blocked_conflict),
         block_times=dataset.block_times,
+        price_blocks=dataset.price_blocks,
         timezone=batch.timezone,
         as_of=result.as_of,
         part_id=dataset.part_id,
@@ -314,13 +325,19 @@ async def _store_derived(session, batch, dataset, result, checks) -> None:
                 complaints=cell["complaints"],
             )
         )
-    existing_blocks = {
-        (store_id, product_id)
-        for store_id, product_id in await session.execute(
-            select(PairBlock.store_id, PairBlock.product_id).where(PairBlock.batch_id == batch.id)
-        )
-    }
     blocked = set(dataset.blocked_invalid) | set(dataset.blocked_conflict)
+    existing_blocks = set()
+    keys = sorted(blocked)
+    if not disjoint_pairs:
+        for offset in range(0, len(keys), 400):
+            existing_blocks.update(
+                await session.execute(
+                    select(PairBlock.store_id, PairBlock.product_id).where(
+                        PairBlock.batch_id == batch.id,
+                        tuple_(PairBlock.store_id, PairBlock.product_id).in_(keys[offset : offset + 400]),
+                    )
+                )
+            )
     for store_id, product_id in blocked:
         if (store_id, product_id) in existing_blocks:
             continue
@@ -336,6 +353,12 @@ async def _store_derived(session, batch, dataset, result, checks) -> None:
                 store_id=store_id,
                 product_id=product_id,
                 reasons=",".join(reasons),
+                events=[
+                    encode(asdict(event) | {"part_id": dataset.part_id})
+                    for event in dataset.price_blocks[(store_id, product_id)]
+                ]
+                if (store_id, product_id) in dataset.price_blocks
+                else None,
             )
         )
     collapsed: dict[tuple[str, str], dict] = {}
@@ -344,7 +367,13 @@ async def _store_derived(session, batch, dataset, result, checks) -> None:
         key = (incoming["store_id"], incoming["product_id"])
         previous = collapsed.get(key)
         collapsed[key] = incoming if previous is None else merge_pair_snapshot(previous, incoming)
-    if collapsed:
+    if disjoint_pairs and collapsed:
+        # Manifest range validation assigns a complete product history to one part.
+        await session.execute(
+            insert(PairState),
+            [{"batch_id": batch.id, **snapshot} for snapshot in collapsed.values()],
+        )
+    elif collapsed:
         existing = await _pair_states_for(session, batch.id, list(collapsed))
         for key, incoming in collapsed.items():
             current = existing.get(key)
@@ -1251,7 +1280,7 @@ async def quality_map(session: AsyncSession, batch: Batch) -> dict:
             "complaints": int(complaints),
         }
         stores.add(store_id)
-    return await _quality_frame(session, batch, cells, stores)
+    return _quality_frame(batch, cells, stores)
 
 
 async def _quality_live(session, batch) -> dict:
@@ -1295,29 +1324,16 @@ async def _quality_live(session, batch) -> dict:
     for cell in snapshot:
         cells[(cell["store_id"], cell["day"])] = {"state": "measured", **cell}
         stores.add(cell["store_id"])
-    return await _quality_frame(session, batch, cells, stores)
+    return _quality_frame(batch, cells, stores)
 
 
-async def _quality_frame(session, batch, cells: dict, extra_stores: set) -> dict:
-    moments = await session.execute(
-        select(func.min(SourceRow.occurred_at), func.max(SourceRow.occurred_at)).where(
-            SourceRow.batch_id == batch.id,
-            SourceRow.occurred_at <= batch.as_of,
-            SourceRow.kind.in_(("labels", "cash_prices")),
-        )
-    )
-    first_at, last_at = moments.one()
-    store_rows = await session.scalars(
-        select(SourceRow.store_id)
-        .where(SourceRow.batch_id == batch.id)
-        .distinct()
-    )
-    stores = set(store_rows) | set(extra_stores)
-    if first_at is None or not stores:
+def _quality_frame(batch, cells: dict, extra_stores: set) -> dict:
+    stores = set(batch.metrics) | extra_stores
+    if not cells or not stores:
         return {"mode": "quality", "rule": QUALITY_RULE, "days": [], "rows": []}
-    zone = ZoneInfo(batch.timezone)
-    first = first_at.astimezone(zone).date()
-    last = min(last_at, batch.as_of).astimezone(zone).date()
+    measured_days = [day for _store, day in cells]
+    first = date.fromisoformat(min(measured_days))
+    last = date.fromisoformat(max(measured_days))
     days = []
     cursor = first
     while cursor <= last:
@@ -1346,78 +1362,21 @@ async def quality_detail(
     offset: int,
     limit: int,
 ):
-    if _volume(batch) > 50_000:
-        count = int(
-            await session.scalar(
-                select(func.count())
-                .select_from(SourceRow)
-                .where(SourceRow.batch_id == batch.id, SourceRow.store_id == store_id)
-            )
-            or 0
+    start, end = _bounds(day, ZoneInfo(batch.timezone))
+    cutoff = min(batch.as_of, end - timedelta(microseconds=1))
+    total, items = (0, [])
+    if cutoff >= start:
+        total, items = await read_quality_detail(
+            session, batch.id, store_id, cutoff, reason or None, offset, limit
         )
-        if count > 80_000:
-            raise DerivedMissing("Детализация этого магазина слишком велика для одного запроса")
-    rows = list(
-        await session.scalars(
-            select(SourceRow).where(SourceRow.batch_id == batch.id, SourceRow.store_id == store_id)
-        )
-    )
-    labels, cash_rows, complaints = [], [], []
-    for row in rows:
-        payload = dict(row.data)
-        payload["part_id"] = row.part_id
-        payload["row_number"] = row.row_number
-        payload["store_id"] = row.store_id
-        payload["product_id"] = row.product_id
-        if row.kind == "labels":
-            payload["changed_at"] = row.occurred_at
-            labels.append(payload)
-        elif row.kind == "cash_prices":
-            payload["active_from"] = row.occurred_at
-            cash_rows.append(payload)
-        else:
-            payload["complaint_time"] = row.occurred_at
-            complaints.append(payload)
-    blocks = list(
-        await session.scalars(
-            select(PairBlock).where(PairBlock.batch_id == batch.id, PairBlock.store_id == store_id)
-        )
-    )
-    invalid, conflict, times = set(), set(), {}
-    for block in blocks:
-        pair = (block.store_id, block.product_id)
-        if "invalid" in block.reasons.split(","):
-            invalid.add(pair)
-        if "conflict" in block.reasons.split(","):
-            conflict.add(pair)
-        for row in labels + cash_rows:
-            if (row["store_id"], row["product_id"]) == pair:
-                moment = row.get("changed_at") or row.get("active_from")
-                times.setdefault(pair, []).append(moment)
-    items = quality_pairs_at(
-        labels,
-        cash_rows,
-        complaints,
-        invalid_pairs=invalid,
-        conflict_pairs=conflict,
-        block_times=times,
-        timezone=batch.timezone,
-        as_of=batch.as_of,
-        store_id=store_id,
-        day=day,
-    )
-    if reason == "discrepancy":
-        items = [item for item in items if item["discrepancy"]]
-    elif reason:
-        items = [item for item in items if item["primary"] == reason]
     return {
         "store_id": store_id,
         "day": day.isoformat(),
         "rule": QUALITY_RULE,
-        "total": len(items),
+        "total": total,
         "offset": offset,
         "limit": limit,
-        "items": items[offset : offset + limit],
+        "items": items,
     }
 
 

@@ -8,7 +8,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from .analysis import Analysis, Finding
-from .inputs import CashRow, ComplaintRow, Dataset, Issue, LabelRow
+from .inputs import (
+    CashRow,
+    ComplaintRow,
+    Dataset,
+    Issue,
+    LabelRow,
+    PriceBlockEvent,
+    remember_price_block,
+)
 
 DATASET_SCHEMA = "price-control.dataset.v1"
 ANALYSIS_SCHEMA = "price-control.analysis.v1"
@@ -72,6 +80,19 @@ def dump_dataset(dataset: Dataset) -> bytes:
             {"store_id": store_id, "product_id": product_id}
             for store_id, product_id in sorted(dataset.blocked_positions)
         ],
+        "price_blocks": [
+            {
+                "store_id": store_id,
+                "product_id": product_id,
+                "reason": block.reason,
+                "occurred_at": dump_time(block.occurred_at),
+                "source": block.source,
+                "row_number": block.row_number,
+                "part_id": block.part_id,
+            }
+            for (store_id, product_id), blocks in sorted(dataset.price_blocks.items())
+            for block in blocks
+        ],
         "issues": [
             {
                 "source": issue.source,
@@ -99,6 +120,30 @@ def load_dataset(data: bytes) -> Dataset:
             if isinstance(item, dict) and item.get("store_id") and item.get("product_id")
         },
     )
+    if "price_blocks" in payload:
+        for item in _list(payload, "price_blocks"):
+            if (
+                not isinstance(item, dict)
+                or item.get("reason") not in ("invalid", "conflict")
+                or item.get("source") not in ("labels", "cash_prices")
+                or type(item.get("row_number")) is not int
+                or not all(
+                    isinstance(item.get(key), str) and item[key]
+                    for key in ("store_id", "product_id")
+                )
+            ):
+                raise ArtifactError("Повреждены сведения о блокировке ценовой пары")
+            remember_price_block(
+                dataset,
+                (item["store_id"], item["product_id"]),
+                PriceBlockEvent(
+                    item["reason"],
+                    load_time(item.get("occurred_at")),
+                    item["source"],
+                    item["row_number"],
+                    str(item.get("part_id") or ""),
+                ),
+            )
     return dataset
 
 
