@@ -30,7 +30,7 @@ function statusUpdate(page) {
   );
 }
 
-test("демоданные, загрузка, карточка проверки, история и выгрузка Excel", async ({
+test("загрузка, карточка проверки, история и выгрузка Excel", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -40,27 +40,6 @@ test("демоданные, загрузка, карточка проверки,
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Обзор расхождений" }),
-  ).toBeVisible();
-
-  const demoRequest = uploaded(page, "/api/v1/demo");
-  await page.locator("#demo-button").click();
-  const demoResponse = await demoRequest;
-  expect(demoResponse.ok()).toBe(true);
-  const demo = await demoResponse.json();
-  expect(demo.counts.labels).toBeGreaterThanOrEqual(5 * 150 * 7);
-  await expect(page.locator("#batch-select")).toHaveValue(demo.id);
-  const stores = page.locator("#store-rows");
-  for (const storeId of ["S001", "S002", "S003", "S004", "S005"]) {
-    await expect(stores.getByText(storeId, { exact: true })).toBeVisible();
-  }
-  await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
-  const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
-  const demoStore = await storeTrigger.getAttribute("data-store-id");
-  await storeTrigger.click();
-  await page.getByRole("menuitem", { name: "Смотреть проверки" }).click();
-  await expect(page.locator("#check-store")).toHaveValue(demoStore);
-  await expect(
-    page.locator("#check-rows [data-check-id]").first(),
   ).toBeVisible();
 
   await nav(page, "imports").click();
@@ -170,9 +149,40 @@ test("интерфейс открывается на узком экране б�
   await expect(
     page.getByRole("heading", { name: "Обзор расхождений" }),
   ).toBeVisible();
-  const demoRequest = uploaded(page, "/api/v1/demo");
-  await page.locator("#demo-button").click();
-  expect((await demoRequest).ok()).toBe(true);
+  await expect(page.locator("#demo-button")).toHaveCount(0);
+  await nav(page, "imports").click();
+  const store = `QA-${randomUUID().slice(0, 8)}`;
+  await uploadInput(page, "labels").setInputFiles(
+    file(
+      "labels",
+      "store_id,product_id,price_label,label_type,changed_at,printed_at,source\n" +
+        `${store},P-42,99.99,regular,2026-04-01T06:00:00Z,2026-04-01T06:10:00Z,ценообразование\n`,
+    ),
+  );
+  await uploadInput(page, "cash_prices").setInputFiles(
+    file(
+      "cash_prices",
+      "store_id,product_id,cash_price,active_from,source_price_list\n" +
+        `${store},P-42,109.99,2026-04-01T06:00:00Z,PL-01\n`,
+    ),
+  );
+  await uploadInput(page, "complaints").setInputFiles(
+    file(
+      "complaints",
+      "case_id,store_id,product_id,complaint_time,text\n" +
+        `C-42,${store},P-42,2026-04-01T08:00:00Z,текст\n`,
+    ),
+  );
+  const jobRequest = uploaded(page, "/api/v1/import-jobs");
+  await page.locator("#upload-form button[type=submit]").click();
+  const job = await (await jobRequest).json();
+  await expect
+    .poll(async () => {
+      const state = await page.request.get(`/api/v1/import-jobs/${job.job_id}`);
+      return (await state.json()).status;
+    })
+    .toBe("succeeded");
+  await nav(page, "overview").click();
   const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
   await expect(storeTrigger).toBeVisible();
   expect(

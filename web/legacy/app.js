@@ -50,6 +50,21 @@ const directionNames = {
   cash_higher: "Касса дороже ценника",
   cash_lower: "Касса дешевле ценника",
 };
+const comparisonNames = {
+  no_data: "Нет данных",
+  missing_price: "Нет одной из цен",
+  blocked: "Сравнение заблокировано",
+  matched: "Цены совпадают",
+  mismatch: "Цены различаются",
+};
+const printStateNames = {
+  unavailable: "Печать недоступна",
+  waiting: "Ожидается печать",
+  overdue: "Срок печати истёк",
+  printed_on_time: "Напечатано в срок",
+  printed_late: "Напечатано с опозданием",
+  invalid: "Некорректная отметка печати",
+};
 const qualityNames = {
   comparable: "Сопоставимые цены",
   missing_price: "Нет одной из цен",
@@ -119,6 +134,10 @@ const state = {
   priorityStore: "",
   heatMode: "risk",
   shiftStore: "",
+  incidentOpen: null,
+  replayToken: 0,
+  replayTimer: 0,
+  replayDetail: null,
 };
 
 function node(tag, text, classes) {
@@ -931,13 +950,14 @@ function enhanceDateInput(input) {
   input.dataset.dateBound = "true";
   input.dataset.date = kind;
   const withTime = kind === "datetime";
-  const kept = input.value;
-  if (input.type !== "hidden") input.type = "hidden";
-  if (input.value !== kept) input.value = kept;
   input.classList.add("date-field-native");
   input.tabIndex = -1;
   input.setAttribute("aria-hidden", "true");
   input.autocomplete = "off";
+  const kept = input.value;
+  if (input.type !== "text") input.type = "text";
+  input.readOnly = true;
+  if (input.value !== kept) input.value = kept;
   try {
     input.showPicker = () => {};
   } catch {
@@ -1159,17 +1179,20 @@ function enhanceDateInput(input) {
       return;
     }
     const margin = 12;
+    const gap = 8;
     const rect = trigger.getBoundingClientRect();
-    const width = popover.offsetWidth || 320;
-    const height = popover.offsetHeight || 360;
+    const width = Math.min(320, window.innerWidth - margin * 2);
+    popover.style.width = `${Math.round(width)}px`;
     let left = rect.left;
-    const maxLeft = window.innerWidth - margin - width;
-    if (left > maxLeft) left = Math.max(margin, maxLeft);
+    if (left + width > window.innerWidth - margin) left = window.innerWidth - margin - width;
     if (left < margin) left = margin;
-    const spaceBelow = window.innerHeight - rect.bottom - margin;
-    const spaceAbove = rect.top - margin;
-    let top = rect.bottom + 8;
-    if (height > spaceBelow && spaceAbove > spaceBelow) top = rect.top - 8 - height;
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - margin - gap);
+    const spaceAbove = Math.max(0, rect.top - margin - gap);
+    const openUp = spaceBelow < 280 && spaceAbove > spaceBelow;
+    const room = Math.max(240, Math.min(openUp ? spaceAbove : spaceBelow, 520));
+    popover.style.maxHeight = `${Math.round(room)}px`;
+    const height = popover.offsetHeight;
+    let top = openUp ? rect.top - gap - height : rect.bottom + gap;
     if (top < margin) top = margin;
     if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - margin - height);
     popover.style.left = `${Math.round(left)}px`;
@@ -1672,7 +1695,9 @@ function setView(view) {
 
 function setBatch(batch, { show } = {}) {
   if (detailDialog.open) closeDetail();
-  for (const key of ["summary", "checks", "issues", "priority", "heatmap", "compare", "shift", "incidents", "quality"])
+  state.incidentOpen = null;
+  clearTimeout(state.replayTimer);
+  for (const key of ["summary", "checks", "issues", "priority", "heatmap", "compare", "shift", "incidents", "quality", "replay"])
     state.lookups.get(key)?.abort();
   for (const id of ["overview-metrics", "check-rows", "issue-rows"])
     el(id).removeAttribute("aria-busy");
@@ -1736,7 +1761,7 @@ function renderOverview(summary) {
     el("store-rows").removeAttribute("aria-busy");
     message(
       "overview-empty",
-      "Загрузите файлы или откройте демо, чтобы увидеть показатели.",
+      "Загрузите файлы, чтобы увидеть показатели.",
     );
     return;
   }
@@ -2295,6 +2320,326 @@ function renderActions(detail) {
   return section;
 }
 
+function zoneParts(date, timeZone) {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: timeZone || "UTC",
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const bag = {};
+  for (const part of fmt.formatToParts(date)) {
+    if (part.type !== "literal") bag[part.type] = part.value;
+  }
+  if (bag.hour === "24") bag.hour = "00";
+  return bag;
+}
+
+function zoneInputValue(date, timeZone) {
+  const shown = zoneParts(date, timeZone);
+  return `${shown.year}-${shown.month}-${shown.day}T${shown.hour}:${shown.minute}`;
+}
+
+function dateFromZoneInput(value, timeZone) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const desired = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+  );
+  let guess = desired;
+  for (let step = 0; step < 3; step += 1) {
+    const shown = zoneParts(new Date(guess), timeZone);
+    const shownUtc = Date.UTC(
+      Number(shown.year),
+      Number(shown.month) - 1,
+      Number(shown.day),
+      Number(shown.hour),
+      Number(shown.minute),
+      Number(shown.second),
+    );
+    guess += desired - shownUtc;
+  }
+  return new Date(guess);
+}
+
+function momentFromSlider(slider) {
+  const start = Number(slider.dataset.start);
+  const end = Number(slider.dataset.end);
+  const max = Number(slider.max) || 1;
+  const ratio = Number(slider.value) / max;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return new Date(end || start || Date.now());
+  return new Date(start + (end - start) * ratio);
+}
+
+function placeSlider(slider, date) {
+  const start = Number(slider.dataset.start);
+  const end = Number(slider.dataset.end);
+  if (!(end > start)) {
+    slider.value = slider.max;
+    return;
+  }
+  const ratio = (date.getTime() - start) / (end - start);
+  const max = Number(slider.max) || 1;
+  slider.value = String(Math.round(Math.min(1, Math.max(0, ratio)) * max));
+}
+
+function renderReplayEntry(detail) {
+  const section = group("История товара");
+  section.append(
+    node(
+      "p",
+      "Вся история пары магазин–товар в этой загрузке, включая события вне текущего эпизода. Перемотка только читает данные.",
+      "muted",
+    ),
+  );
+  const open = button("Смотреть историю", "secondary");
+  open.addEventListener("click", () => openReplay(detail));
+  section.append(open);
+  return section;
+}
+
+function openReplay(detail) {
+  state.replayDetail = detail;
+  const zone = detail.timezone || state.batch?.timezone;
+  const panel = node("section", undefined, "detail-section replay-panel");
+  panel.append(node("h3", "История товара"));
+  panel.append(
+    node(
+      "p",
+      "Момент показан в часовом поясе загрузки. Ползунок управляется стрелками. Статусы и журнал действий при этом не меняются.",
+      "muted",
+    ),
+  );
+  const tools = node("div", undefined, "replay-tools");
+  const toStart = button("К началу", "secondary");
+  toStart.id = "replay-start";
+  const toEnd = button("К срезу загрузки", "secondary");
+  toEnd.id = "replay-end";
+  const sliderField = node("label", undefined, "replay-slider-field");
+  sliderField.append(node("span", "Момент истории"));
+  const slider = node("input");
+  slider.id = "replay-slider";
+  slider.type = "range";
+  slider.min = "0";
+  slider.max = "1000";
+  slider.step = "1";
+  slider.value = "1000";
+  slider.className = "replay-slider";
+  slider.setAttribute("aria-label", "Момент истории товара");
+  slider.setAttribute("aria-valuemin", "0");
+  slider.setAttribute("aria-valuemax", "1000");
+  sliderField.append(slider);
+  tools.append(toStart, sliderField, toEnd);
+  const clock = node("p", "Считаем срез…", "replay-clock");
+  clock.id = "replay-clock";
+  const exactField = node("label", "Точный момент", "replay-exact-field");
+  const exact = node("input");
+  exact.id = "replay-exact";
+  exact.type = "datetime-local";
+  exact.step = "60";
+  exact.className = "replay-exact";
+  exactField.append(exact);
+  const apply = button("Показать момент", "secondary");
+  apply.id = "replay-apply";
+  const back = button("К текущей карточке", "secondary");
+  back.id = "replay-back";
+  const status = node("p", "", "muted");
+  status.id = "replay-status";
+  status.setAttribute("role", "status");
+  const error = node("p", "", "inline-error");
+  error.id = "replay-error";
+  error.hidden = true;
+  error.setAttribute("role", "alert");
+  const slice = node("div", undefined, "replay-slice");
+  slice.id = "replay-slice";
+  panel.append(tools, clock, exactField, apply, status, error, slice, back);
+  el("detail-body").replaceChildren(panel);
+  enhanceDateInputs(panel);
+
+  const showMoment = (date) => {
+    const text = formatDate(date.toISOString(), zone);
+    clock.textContent = text;
+    slider.setAttribute("aria-valuetext", text);
+  };
+  slider.addEventListener("input", () => {
+    const date = momentFromSlider(slider);
+    showMoment(date);
+    queueReplay(detail, date);
+  });
+  slider.addEventListener("change", () => loadReplay(detail, momentFromSlider(slider)));
+  toStart.addEventListener("click", () => {
+    const start = Number(slider.dataset.start);
+    if (!Number.isFinite(start)) return;
+    slider.value = "0";
+    const date = new Date(start);
+    showMoment(date);
+    loadReplay(detail, date);
+  });
+  toEnd.addEventListener("click", () => {
+    const end = Number(slider.dataset.end);
+    if (!Number.isFinite(end)) return;
+    slider.value = slider.max;
+    const date = new Date(end);
+    showMoment(date);
+    loadReplay(detail, date);
+  });
+  const applyExact = () => {
+    error.hidden = true;
+    const date = dateFromZoneInput(exact.value, zone);
+    if (!date) {
+      error.hidden = false;
+      error.textContent = "Введите дату и время.";
+      return;
+    }
+    const end = Number(slider.dataset.end);
+    if (Number.isFinite(end) && date.getTime() > end) {
+      error.hidden = false;
+      error.textContent = "Момент не может быть позже среза загрузки.";
+      return;
+    }
+    if (document.activeElement !== slider) placeSlider(slider, date);
+    showMoment(date);
+    loadReplay(detail, date);
+  };
+  apply.addEventListener("click", applyExact);
+  exact.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      applyExact();
+    }
+  });
+  back.addEventListener("click", () => {
+    clearTimeout(state.replayTimer);
+    state.lookups.get("replay")?.abort();
+    renderDetail(detail);
+  });
+  loadReplay(detail, null);
+}
+
+function queueReplay(detail, date) {
+  clearTimeout(state.replayTimer);
+  state.replayTimer = setTimeout(() => {
+    if (state.detailId !== detail.id) return;
+    loadReplay(detail, date);
+  }, 160);
+}
+
+async function loadReplay(detail, date) {
+  clearTimeout(state.replayTimer);
+  if (!detail || state.detailId !== detail.id) return;
+  const controller = startLookup("replay");
+  const token = ++state.replayToken;
+  const slice = el("replay-slice");
+  const status = el("replay-status");
+  if (slice) slice.setAttribute("aria-busy", "true");
+  if (status) status.textContent = "Считаем срез…";
+  const query = new URLSearchParams();
+  if (date) query.set("as_of", date.toISOString());
+  const suffix = query.toString() ? `?${query}` : "";
+  try {
+    const { body } = await request(
+      `${api}/checks/${encodeURIComponent(detail.id)}/replay${suffix}`,
+      { signal: controller.signal },
+    );
+    if (!activeLookup("replay", controller) || token !== state.replayToken || state.detailId !== detail.id) return;
+    paintReplay(detail, body);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (!activeLookup("replay", controller) || token !== state.replayToken || state.detailId !== detail.id) return;
+    if (status) status.textContent = "";
+    if (!slice) return;
+    const retry = button("Повторить", "secondary");
+    retry.addEventListener("click", () => loadReplay(detail, date));
+    const alert = node("p", error.message, "inline-error");
+    alert.setAttribute("role", "alert");
+    slice.replaceChildren(alert, retry);
+  } finally {
+    if (activeLookup("replay", controller)) slice?.removeAttribute("aria-busy");
+  }
+}
+
+function paintReplay(detail, body) {
+  const zone = body.timezone || detail.timezone || state.batch?.timezone;
+  const status = el("replay-status");
+  if (status) status.textContent = "";
+  const clock = el("replay-clock");
+  const momentText = formatDate(body.as_of, zone);
+  if (clock) clock.textContent = momentText;
+  const slider = el("replay-slider");
+  const start = body.range_start ? new Date(body.range_start).getTime() : NaN;
+  const end = new Date(body.range_end).getTime();
+  if (slider) {
+    slider.dataset.start = String(start);
+    slider.dataset.end = String(end);
+    const bounded = Number.isFinite(start) && end > start;
+    slider.disabled = !bounded;
+    slider.setAttribute("aria-valuetext", momentText);
+    if (document.activeElement !== slider && bounded) placeSlider(slider, new Date(body.as_of));
+  }
+  const toStart = el("replay-start");
+  if (toStart) toStart.disabled = !Number.isFinite(start);
+  const exact = el("replay-exact");
+  if (exact && document.activeElement !== exact) exact.value = zoneInputValue(new Date(body.as_of), zone);
+  const slice = el("replay-slice");
+  if (!slice) return;
+  slice.dataset.asOf = body.as_of;
+  slice.dataset.state = body.comparison_state;
+  slice.dataset.print = body.print_state;
+  const fields = node("div");
+  detailFields(fields, [
+    ["Момент", momentText],
+    ["Цена по данным о ценнике", money(body.label_price)],
+    ["Касса", money(body.cash_price)],
+    ["Разница", money(body.cash_minus_label, true)],
+    ["Сравнение", comparisonNames[body.comparison_state] || body.comparison_state],
+    ["Печать", printStateNames[body.print_state] || body.print_state],
+    ["Изменение ценника", formatDate(body.label_changed_at, zone)],
+    ["Кассовая версия", formatDate(body.cash_active_from, zone)],
+    ["Отметка печати", formatDate(body.label_printed_at, zone)],
+    [
+      "Причины",
+      body.reason_codes.length
+        ? body.reason_codes.map((reason) => reasonNames[reason] ?? reason).join(", ")
+        : "Нет активного сигнала",
+    ],
+    ["Риск", body.risk ? riskNames[body.risk] || body.risk : "Нет активного сигнала"],
+  ]);
+  const blocks = [fields];
+  if (body.recommendation) blocks.push(node("p", body.recommendation, "detail-recommendation"));
+  if (body.legacy_block_without_timestamp) {
+    blocks.push(
+      node(
+        "p",
+        "Для этой загрузки время блокировки не сохранено. Сравнение закрыто с начала истории пары. Повторный импорт запишет момент проблемы.",
+        "muted",
+      ),
+    );
+  }
+  if (body.comparison_state === "no_data" && !body.events.length) {
+    blocks.push(node("p", "На выбранный момент нет наблюдений по этому товару.", "empty-state"));
+  }
+  if (body.events.length) {
+    const list = node("ol", undefined, "timeline");
+    for (const event of body.events) {
+      const item = node("li", undefined, `timeline-item timeline-item--${event.kind}`);
+      const when = node("time", formatDate(event.occurred_at, zone));
+      when.dateTime = event.occurred_at;
+      item.append(when, node("strong", event.title), node("p", event.detail));
+      list.append(item);
+    }
+    blocks.push(list);
+  }
+  slice.replaceChildren(...blocks);
+}
+
 function renderDetail(detail) {
   const title = el("detail-title");
   const heading = `${detail.store_id} · ${detail.product_id}`;
@@ -2328,12 +2673,16 @@ function renderDetail(detail) {
     ],
   ]);
   section.append(node("p", detail.recommendation, "detail-recommendation"));
+  clearTimeout(state.replayTimer);
+  state.lookups.get("replay")?.abort();
+  state.replayDetail = detail;
   el("detail-body").replaceChildren(
     section,
     renderTimeline(detail),
     renderActions(detail),
     renderSources(detail),
     renderHistory(detail),
+    renderReplayEntry(detail),
   );
 }
 
@@ -2343,7 +2692,9 @@ function closeDetail() {
   state.detailId = null;
   state.detailTrigger = null;
   state.detailVersion++;
+  clearTimeout(state.replayTimer);
   state.lookups.get("detail")?.abort();
+  state.lookups.get("replay")?.abort();
   el("detail-body").removeAttribute("aria-busy");
   if (detailDialog.open) {
     detailDialog.close();
@@ -2358,6 +2709,8 @@ function closeDetail() {
 }
 
 async function openDetail(id) {
+  clearTimeout(state.replayTimer);
+  state.lookups.get("replay")?.abort();
   const controller = startLookup("detail");
   state.detailId = id;
   state.detailVersion++;
@@ -2432,43 +2785,8 @@ async function changeStatus(detail, status, note, form) {
 
 function setMutationBusy(busy) {
   state.mutating = busy;
-  el("demo-button").disabled = busy;
   uploadForm.setAttribute("aria-busy", String(busy));
   for (const control of uploadForm.elements) control.disabled = busy;
-}
-
-async function saveBatch(path, options, isDemo) {
-  if (state.mutating) return;
-  setMutationBusy(true);
-  message("global-error");
-  message("upload-error");
-  message("status-message", isDemo ? "Открываем демо…" : "");
-  if (!isDemo) message("upload-status", "Обрабатываем загрузку…");
-  try {
-    const { body, status } = await request(path, options);
-    const batch = body.batch ?? body;
-    state.batches.set(batch.id, batch);
-    state.importOffset = 0;
-    if (!state.latestBatches.includes(batch.id))
-      state.latestBatches.unshift(batch.id);
-    setBatch(batch, { show: isDemo ? "overview" : "imports" });
-    connection("ready", "Сервис доступен");
-    if (isDemo) message("status-message", "Демо-набор открыт.");
-    else {
-      uploadForm.reset();
-      message(
-        "upload-status",
-        status === 200
-          ? "Эта загрузка уже есть в истории."
-          : `Загрузка завершена. Проверок: ${integer.format(batch.counts.checks ?? 0)}, ошибок строк: ${integer.format(batch.counts.import_issues ?? 0)}.`,
-      );
-    }
-  } catch (error) {
-    message(isDemo ? "status-message" : "upload-status");
-    message(isDemo ? "global-error" : "upload-error", error.message);
-  } finally {
-    setMutationBusy(false);
-  }
 }
 
 const phaseNames = {
@@ -2782,6 +3100,7 @@ function renderDayFilter() {
   if (state.heatStore) {
     const incidents = button("Инциденты этого дня", "secondary");
     incidents.addEventListener("click", () => {
+      state.incidentOpen = null;
       setView("overview");
       loadIncidents();
       el("incident-result")?.scrollIntoView({ block: "nearest" });
@@ -3301,16 +3620,7 @@ function incidentMessage(body) {
   return "";
 }
 
-async function loadIncidents() {
-  const result = el("incident-result");
-  if (!result) return;
-  if (!state.batch) {
-    cancelSkeleton("incidents");
-    result.replaceChildren(node("p", "Выберите загрузку.", "empty-state"));
-    result.removeAttribute("aria-busy");
-    return;
-  }
-  hideIncidentLoading();
+function incidentQuery() {
   const query = new URLSearchParams();
   const storeId = el("incident-store")?.value;
   const dateFrom = el("incident-from")?.value;
@@ -3318,6 +3628,24 @@ async function loadIncidents() {
   if (storeId) query.set("store_id", storeId);
   if (dateFrom) query.set("date_from", dateFrom);
   if (dateTo) query.set("date_to", dateTo);
+  return query;
+}
+
+async function loadIncidents() {
+  const result = el("incident-result");
+  if (!result) return;
+  if (state.incidentOpen && state.batch) {
+    const saved = state.incidentOpen;
+    return openIncident(saved.id, saved.params, saved.offset);
+  }
+  if (!state.batch) {
+    cancelSkeleton("incidents");
+    result.replaceChildren(node("p", "Выберите загрузку.", "empty-state"));
+    result.removeAttribute("aria-busy");
+    return;
+  }
+  hideIncidentLoading();
+  const query = incidentQuery();
   const controller = startLookup("incidents");
   schedulePending(
     "incidents",
@@ -3376,15 +3704,142 @@ function renderIncidents(body, query) {
   result.replaceChildren(count, list);
 }
 
-async function openIncident(id, query) {
+function axisPercent(moment, start, end) {
+  const from = new Date(start).getTime();
+  const to = new Date(end).getTime();
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return 0;
+  const value = new Date(moment).getTime();
+  return Math.min(100, Math.max(0, ((value - from) / (to - from)) * 100));
+}
+
+function incidentParams(query) {
+  const params = query instanceof URLSearchParams ? new URLSearchParams(query) : new URLSearchParams(query || "");
+  params.delete("offset");
+  params.delete("limit");
+  params.delete("store_id");
+  return params;
+}
+
+function renderIncidentMap(timeline) {
+  const zone = timeline.timezone || state.batch?.timezone;
+  const highlight = el("incident-store")?.value || "";
+  const map = node("section", undefined, "incident-map");
+  map.dataset.total = String(timeline.total);
+  map.append(node("h3", "Возможный массовый инцидент"));
+  map.append(
+    node(
+      "p",
+      "Критерий объединения: один прайс-лист, один знак разницы «касса минус ценник» и окно 60 минут, где начало входит, а конец относится к следующему окну. Окно выровнено по UTC. В группе не меньше трёх магазинов. Общие признаки — гипотеза, результат подтверждает проверка.",
+    ),
+  );
+  map.append(
+    node(
+      "p",
+      `${timeline.price_list}. ${directionNames[timeline.direction] || timeline.direction}. Окно ${formatDate(timeline.window_start, zone)} — ${formatDate(timeline.window_end, zone)}. Магазинов ${timeline.total}.`,
+    ),
+  );
+  const legend = node("ul", undefined, "incident-legend");
+  legend.append(
+    node("li", "Касса — самое раннее вступление кассовой версии в этой группе."),
+    node("li", "Расхождение — самое раннее начало эпизода ценового расхождения."),
+    node(
+      "li",
+      "Окончание эпизода и отметка сотрудника об устранении — разные события. Устранение может быть позже окна наблюдений.",
+    ),
+  );
+  map.append(legend);
+  if (!timeline.items.length) {
+    map.append(node("p", "На этой странице нет магазинов. Общее число магазинов в группе сохранено.", "empty-state"));
+  }
+  const lanes = node("ol", undefined, "incident-lanes");
+  for (const item of timeline.items) {
+    const lane = node("li", undefined, "incident-lane");
+    lane.dataset.store = item.store_id;
+    if (item.store_id === highlight) {
+      lane.classList.add("incident-lane--selected");
+      lane.append(node("p", "Выбранный магазин", "incident-selected"));
+    }
+    const open = button(`Открыть проверку магазина ${item.store_id}`, "ghost");
+    open.addEventListener("click", () => {
+      state.detailTrigger = open;
+      openDetail(item.check_id);
+    });
+    const counts = item.status_counts;
+    const scale = node("div", undefined, "incident-scale");
+    scale.setAttribute("aria-hidden", "true");
+    const cashMark = node("span", undefined, "incident-mark incident-mark--cash");
+    cashMark.style.left = `${axisPercent(item.first_cash_active_from, timeline.axis_start, timeline.axis_end)}%`;
+    const mismatchMark = node("span", undefined, "incident-mark incident-mark--mismatch");
+    mismatchMark.style.left = `${axisPercent(item.first_mismatch_at, timeline.axis_start, timeline.axis_end)}%`;
+    scale.append(cashMark, mismatchMark);
+    lane.append(
+      open,
+      scale,
+      node(
+        "p",
+        `Кассовая версия: ${formatDate(item.first_cash_active_from, zone)}. Начало расхождения: ${formatDate(item.first_mismatch_at, zone)}.`,
+      ),
+      node("p", `Позиций ${item.positions}, эпизодов ${item.episodes}.`),
+      node(
+        "p",
+        `Сейчас: открыта ${counts.open}, подтверждена ${counts.confirmed}, устранена ${counts.resolved}, отклонена ${counts.dismissed}.`,
+      ),
+      node(
+        "p",
+        `Первое подтверждение: ${formatDate(item.first_confirmed_at, zone)}. Первое устранение сотрудником: ${formatDate(item.first_resolved_at, zone)}.`,
+      ),
+    );
+    lanes.append(lane);
+  }
+  map.append(lanes);
+  if (timeline.total > timeline.limit) {
+    const nav = node("div", undefined, "incident-map-nav");
+    const previous = button("Предыдущие магазины", "secondary");
+    previous.disabled = timeline.offset === 0;
+    previous.addEventListener("click", () =>
+      openIncident(timeline.id, state.incidentOpen?.params || "", Math.max(0, timeline.offset - timeline.limit)),
+    );
+    const next = button("Следующие магазины", "secondary");
+    next.disabled = timeline.offset + timeline.items.length >= timeline.total;
+    next.addEventListener("click", () =>
+      openIncident(timeline.id, state.incidentOpen?.params || "", timeline.offset + timeline.limit),
+    );
+    nav.append(previous, next);
+    map.append(
+      node(
+        "p",
+        `Магазины ${timeline.offset + 1}–${timeline.offset + timeline.items.length} из ${timeline.total}.`,
+        "muted",
+      ),
+      nav,
+    );
+  }
+  return map;
+}
+
+async function openIncident(id, query, offset = 0) {
+  const params = incidentParams(query);
+  state.incidentOpen = { id, params: params.toString(), offset };
   const result = el("incident-result");
   const controller = startLookup("incidents");
   cancelSkeleton("incidents");
+  const detailQuery = new URLSearchParams(params);
+  const timelineQuery = new URLSearchParams(params);
+  timelineQuery.set("offset", String(offset));
+  timelineQuery.set("limit", "50");
+  if (result && !result.querySelector(".incident-map")) {
+    result.replaceChildren(node("p", "Собираем карту инцидента…", "empty-state"));
+  }
+  result?.setAttribute("aria-busy", "true");
   try {
-    const { body } = await request(batchPath(`/incidents/${encodeURIComponent(id)}?${query}`), {
-      signal: controller.signal,
-    });
+    const [detail, timeline] = await Promise.all([
+      request(batchPath(`/incidents/${encodeURIComponent(id)}?${detailQuery}`), { signal: controller.signal }),
+      request(batchPath(`/incidents/${encodeURIComponent(id)}/timeline?${timelineQuery}`), {
+        signal: controller.signal,
+      }),
+    ]);
     if (!activeLookup("incidents", controller)) return;
+    const body = detail.body;
     const card = node("article", undefined, "panel incident-card");
     card.append(node("h3", body.title));
     card.append(
@@ -3408,11 +3863,31 @@ async function openIncident(id, query) {
       list.append(row);
     }
     const back = button("К списку групп", "secondary");
-    back.addEventListener("click", () => loadIncidents());
-    result.replaceChildren(card, node("p", `Проверок в группе: ${body.total}.`, "muted"), list, back);
+    back.addEventListener("click", () => {
+      state.incidentOpen = null;
+      loadIncidents();
+    });
+    result.replaceChildren(
+      renderIncidentMap(timeline.body),
+      card,
+      node("p", `Проверок в группе: ${body.total}. Окончание эпизода смотрите в карточке: это не отметка об устранении.`, "muted"),
+      list,
+      back,
+    );
   } catch (error) {
-    if (error.name === "AbortError") return;
-    result.replaceChildren(node("p", error.message, "inline-error"));
+    if (error.name === "AbortError" || !activeLookup("incidents", controller)) return;
+    const retry = button("Повторить", "secondary");
+    retry.addEventListener("click", () => openIncident(id, params, offset));
+    const back = button("К списку групп", "secondary");
+    back.addEventListener("click", () => {
+      state.incidentOpen = null;
+      loadIncidents();
+    });
+    const alert = node("p", error.message, "inline-error");
+    alert.setAttribute("role", "alert");
+    result.replaceChildren(alert, retry, back);
+  } finally {
+    if (activeLookup("incidents", controller)) result?.removeAttribute("aria-busy");
   }
 }
 
@@ -3624,9 +4099,6 @@ function bindActions() {
     }
   });
   uploadForm.addEventListener("submit", upload);
-  el("demo-button").addEventListener("click", () =>
-    saveBatch(`${api}/demo`, { method: "POST" }, true),
-  );
 
   let filterTimer;
   const applyFilters = () => {
@@ -3667,6 +4139,10 @@ function bindActions() {
   });
   el("incident-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (state.incidentOpen) {
+      openIncident(state.incidentOpen.id, incidentQuery(), 0);
+      return;
+    }
     loadIncidents();
   });
   el("compare-form")?.addEventListener("submit", runCompare);
@@ -3725,5 +4201,6 @@ export function start() {
 export function stop() {
   started = false;
   stopJobWatch();
+  clearTimeout(state.replayTimer);
   for (const controller of state.lookups.values()) controller.abort();
 }

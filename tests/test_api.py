@@ -1,5 +1,7 @@
 import os
 from io import BytesIO
+from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -285,3 +287,138 @@ def test_async_import_rejects_bad_files_without_a_batch(client):
     huge["labels"] = ("labels.csv", b"x" * (20 * 1024 * 1024 + 1))
     oversized = client.post("/api/v1/import-jobs", files=huge)
     assert oversized.status_code == 413
+
+
+def test_replay_keeps_checks_and_incident_map_pages(client):
+    root = Path(__file__).parent / "fixtures" / "case_min"
+    created = client.post(
+        "/api/v1/batches",
+        files={
+            "labels": ("labels.csv", (root / "labels.csv").read_bytes()),
+            "cash_prices": ("cash_prices.csv", (root / "cash_prices.csv").read_bytes()),
+            "complaints": ("complaints.csv", (root / "complaints.csv").read_bytes()),
+        },
+        data={"as_of": "2026-04-02T10:00:00+03:00", "print_delay_minutes": "120"},
+    )
+    assert created.status_code in (200, 201), created.text
+    batch_id = created.json()["id"]
+    checks = client.get(
+        f"/api/v1/batches/{batch_id}/checks",
+        params={"store_id": "103", "product_id": "45002", "limit": 20},
+    ).json()
+    item = checks["items"][0]
+    check_path = f"/api/v1/checks/{item['id']}"
+    before = client.get(check_path).json()
+    replay = check_path + "/replay"
+    evening = client.get(replay, params={"as_of": "2026-04-01T21:00:00+03:00"})
+    assert evening.status_code == 200, evening.text
+    same = client.get(replay, params={"as_of": "2026-04-01T18:00:00Z"})
+    assert same.status_code == 200, same.text
+    assert evening.json() == same.json()
+    body = evening.json()
+    assert body["label_price"] == "119.99"
+    assert body["cash_price"] == "139.99"
+    assert body["cash_minus_label"] == "20.00"
+    assert body["print_state"] == "overdue"
+    assert body["comparison_state"] == "mismatch"
+    assert any(event["kind"] == "complaint" for event in body["events"])
+    assert "printed" not in {event["kind"] for event in body["events"]}
+    morning = client.get(replay)
+    assert morning.status_code == 200, morning.text
+    assert morning.json()["print_state"] == "printed_late"
+    assert morning.json()["cash_minus_label"] == "20.00"
+    assert client.get(replay, params={"as_of": "2026-04-01T21:00:00"}).status_code == 422
+    assert client.get(replay, params={"as_of": "2026-04-02T10:00:01+03:00"}).status_code == 422
+    assert client.get(replay, params={"as_of": "not-a-date"}).status_code == 422
+    assert client.get(f"/api/v1/checks/{uuid4()}/replay").status_code == 404
+    after = client.get(check_path).json()
+    assert after["status"] == before["status"]
+    assert after["history"] == before["history"]
+    assert after["label_price"] == before["label_price"]
+
+    stamp = "2026-04-06T12:{minute:02d}:00Z"
+    labels = ["store_id,product_id,price_label,label_type,changed_at,printed_at,source"]
+    cash = ["store_id,product_id,cash_price,active_from,source_price_list"]
+    complaints = ["case_id,store_id,product_id,complaint_time,text"]
+    for index in range(5):
+        minute = 5 + 8 * index
+        store = f"M{index + 1}"
+        moment = stamp.format(minute=minute)
+        labels.append(f"{store},P,{100 + index}.00,regular,{moment},{moment},L")
+        cash.append(f"{store},P,120.00,{moment},PL-MAP")
+    labels.append("M1,P,100.00,regular,2026-04-06T12:20:00Z,2026-04-06T12:20:00Z,L")
+    cash.append("M1,P,120.00,2026-04-06T12:05:00Z,PL-MAP")
+    labels.append("M6,P,100.00,regular,2026-04-06T13:00:00Z,2026-04-06T13:00:00Z,L")
+    cash.append("M6,P,120.00,2026-04-06T13:00:00Z,PL-MAP")
+    cash.append("M7,P,80.00,2026-04-06T12:06:00Z,PL-MAP")
+    labels.append("M7,P,100.00,regular,2026-04-06T12:06:00Z,2026-04-06T12:06:00Z,L")
+    cash.append("M8,P,120.00,2026-04-06T12:07:00Z,PL-OTHER")
+    labels.append("M8,P,100.00,regular,2026-04-06T12:07:00Z,2026-04-06T12:07:00Z,L")
+    grouped = client.post(
+        "/api/v1/batches",
+        files={
+            "labels": ("labels.csv", ("\n".join(labels) + "\n").encode()),
+            "cash_prices": ("cash_prices.csv", ("\n".join(cash) + "\n").encode()),
+            "complaints": ("complaints.csv", ("\n".join(complaints) + "\n").encode()),
+        },
+        data={"as_of": "2026-04-06T18:00:00Z"},
+    )
+    assert grouped.status_code == 201, grouped.text
+    group_id = grouped.json()["id"]
+    page = client.get(
+        f"/api/v1/batches/{group_id}/incidents",
+        params={"date_from": "2026-04-06", "date_to": "2026-04-06"},
+    )
+    assert page.status_code == 200, page.text
+    wave = next(item for item in page.json()["groups"] if item["price_list"] == "PL-MAP")
+    token = quote(wave["id"], safe="")
+    timeline_path = f"/api/v1/batches/{group_id}/incidents/{token}/timeline"
+    first = client.get(timeline_path, params={"date_from": "2026-04-06", "date_to": "2026-04-06", "limit": 2})
+    assert first.status_code == 200, first.text
+    second = client.get(
+        timeline_path,
+        params={"date_from": "2026-04-06", "date_to": "2026-04-06", "offset": 2, "limit": 2},
+    )
+    assert second.status_code == 200, second.text
+    left, right = first.json(), second.json()
+    assert left["total"] == right["total"] == 5
+    assert left["window_start"] == right["window_start"]
+    assert left["axis_start"] == right["axis_start"]
+    assert left["axis_end"] == right["axis_end"]
+    assert [row["store_id"] for row in left["items"]] == ["M1", "M2"]
+    assert left["items"][0]["episodes"] >= 2
+    assert left["items"][0]["positions"] == 1
+    assert "M6" not in {row["store_id"] for row in left["items"] + right["items"]}
+    empty = client.get(
+        timeline_path,
+        params={"date_from": "2026-04-06", "date_to": "2026-04-06", "offset": 5, "limit": 2},
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["items"] == []
+    assert empty.json()["total"] == 5
+    assert client.get(f"/api/v1/batches/{group_id}/incidents/not-a-group/timeline").status_code == 404
+    assert (
+        client.get(
+            timeline_path,
+            params={"date_from": "2026-04-07", "date_to": "2026-04-06"},
+        ).status_code
+        == 422
+    )
+    outside = client.get(
+        timeline_path,
+        params={"date_from": "2026-04-05", "date_to": "2026-04-05"},
+    )
+    assert outside.status_code == 404
+    check_id = left["items"][0]["check_id"]
+    saved = client.patch(
+        f"/api/v1/checks/{check_id}/status",
+        json={"status": "confirmed", "note": "Сверено на карте"},
+    )
+    assert saved.status_code == 200, saved.text
+    refreshed = client.get(
+        timeline_path,
+        params={"date_from": "2026-04-06", "date_to": "2026-04-06", "limit": 2},
+    ).json()
+    store = next(row for row in refreshed["items"] if row["store_id"] == "M1")
+    assert store["status_counts"]["confirmed"] >= 1
+    assert store["first_confirmed_at"]

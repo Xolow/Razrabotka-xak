@@ -882,7 +882,7 @@ button:not(:disabled) {
   gap: 0;
 }
 
-input.date-field-native {
+:is(.workspace, .detail-dialog) input.date-field-native {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -892,6 +892,7 @@ input.date-field-native {
   overflow: hidden;
   clip-path: inset(50%);
   border: 0;
+  background: transparent;
   pointer-events: none;
   appearance: none;
 }
@@ -983,9 +984,10 @@ input.date-field-native {
   position: fixed;
   z-index: 80;
   width: min(320px, calc(100vw - 24px));
-  max-height: min(520px, calc(100vh - 24px));
-  padding: 16px;
-  overflow: auto;
+  max-height: min(480px, calc(100vh - 24px));
+  padding: 12px 12px 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 16px;
   background: #1a1c22;
@@ -1070,18 +1072,20 @@ input.date-field-native {
 }
 
 .date-weekday {
-  height: 32px;
+  min-width: 0;
+  height: 24px;
+  overflow: hidden;
   color: #ffffff59;
   font-size: 12px;
   font-weight: 500;
-  line-height: 32px;
+  line-height: 24px;
   text-align: center;
 }
 
 .date-day {
   display: grid;
   place-items: center;
-  width: min(40px, 100%);
+  width: min(32px, 100%);
   aspect-ratio: 1;
   height: auto;
   margin: 0 auto;
@@ -1138,9 +1142,9 @@ input.date-field-native {
 .date-popover-foot {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid #ffffff14;
 }
 
@@ -2483,6 +2487,115 @@ input[type="number"]::-webkit-inner-spin-button {
 .incident-card h3,
 .incident-card p {
   margin: 0 0 8px;
+}
+
+.replay-panel,
+.incident-map,
+.incident-lane {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.replay-tools,
+.incident-map-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin: 8px 0;
+}
+
+.replay-slider-field,
+.replay-exact-field {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.replay-slider,
+.replay-exact {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.replay-clock {
+  margin: 8px 0;
+  font-weight: 600;
+}
+
+.replay-slice,
+.incident-lanes {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.incident-legend,
+.incident-lanes {
+  margin: 8px 0 16px;
+  padding-left: 1.2rem;
+}
+
+.incident-lane {
+  margin: 0 0 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #ffffff1a;
+  overflow-wrap: anywhere;
+}
+
+.incident-lane--selected {
+  border-bottom-color: #ffffffa6;
+}
+
+.incident-selected {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.incident-scale {
+  position: relative;
+  height: 28px;
+  margin: 8px 0;
+  overflow: hidden;
+  border-bottom: 1px solid #ffffff33;
+}
+
+.incident-mark {
+  position: absolute;
+  top: 6px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border: 1px solid #fff;
+}
+
+.incident-mark--cash {
+  border-radius: 2px;
+  background: transparent;
+}
+
+.incident-mark--mismatch {
+  top: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff55;
+}
+
+@media (max-width: 420px) {
+  .replay-tools,
+  .incident-map-nav {
+    align-items: stretch;
+  }
+
+  .replay-slider-field,
+  .replay-exact-field,
+  .replay-tools .button,
+  .incident-map-nav .button {
+    flex-basis: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
