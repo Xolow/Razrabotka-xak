@@ -7,14 +7,16 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from zoneinfo import ZoneInfo
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import String, case, cast, distinct, func, select, tuple_, update
+from sqlalchemy import String, case, cast, distinct, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .analysis import Analysis, analyze
 from .features import (
+    _bounds,
     build_timeline,
     position_kind,
     priority_reasons,
@@ -569,6 +571,8 @@ async def priority_queue(session: AsyncSession, batch: Batch, store_id: str) -> 
 
 
 async def risk_heatmap(session: AsyncSession, batch: Batch) -> Heatmap:
+    if _volume(batch) > 20_000:
+        return Heatmap.model_validate(await _heatmap_aggregated(session, batch))
     checks = list(await session.scalars(select(Check).where(Check.batch_id == batch.id)))
     rows = await session.scalars(select(SourceRow).where(SourceRow.batch_id == batch.id))
     moments: dict[str, list] = {}
@@ -577,6 +581,92 @@ async def risk_heatmap(session: AsyncSession, batch: Batch) -> Heatmap:
     return Heatmap.model_validate(
         build_heatmap(checks, moments, timezone=batch.timezone, as_of=batch.as_of)
     )
+
+
+async def _heatmap_aggregated(session: AsyncSession, batch: Batch) -> dict:
+    """Store-day discrepancy counts without loading the batch into Python."""
+    zone = ZoneInfo(batch.timezone)
+    as_of = batch.as_of.astimezone(UTC)
+    first_at = await session.scalar(
+        select(func.min(SourceRow.occurred_at)).where(
+            SourceRow.batch_id == batch.id,
+            SourceRow.occurred_at <= as_of,
+        )
+    )
+    if first_at is None:
+        return {"days": [], "rows": []}
+    first = first_at.astimezone(zone).date()
+    last = as_of.astimezone(zone).date()
+    days: list[date] = []
+    cursor = first
+    while cursor <= last:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    params: dict = {"batch": batch.id, "as_of": as_of, "tz": batch.timezone}
+    value_rows = []
+    for index, day in enumerate(days):
+        start, end = _bounds(day, zone)
+        params[f"d{index}"] = day
+        params[f"s{index}"] = start
+        params[f"e{index}"] = end
+        value_rows.append(
+            f"(CAST(:d{index} AS date), CAST(:s{index} AS timestamptz), CAST(:e{index} AS timestamptz))"
+        )
+    counted = await session.execute(
+        text(
+            f"""
+            SELECT bounds.day, c.store_id, count(DISTINCT c.product_id)
+            FROM (VALUES {", ".join(value_rows)}) AS bounds(day, day_start, day_end)
+            JOIN price_checks c
+              ON c.batch_id = :batch
+             AND c.started_at <= :as_of
+             AND c.started_at < bounds.day_end
+             AND (c.ended_at IS NULL OR c.ended_at > bounds.day_start)
+             AND position('price_difference' in c.reason_codes::text) > 0
+            GROUP BY bounds.day, c.store_id
+            """
+        ),
+        params,
+    )
+    counts: dict[tuple[str, date], int] = {}
+    for day, store_id, products in counted:
+        counts[(store_id, day)] = int(products)
+    observed = await session.execute(
+        text(
+            """
+            SELECT store_id, (occurred_at AT TIME ZONE :tz)::date AS day
+            FROM price_source_rows
+            WHERE batch_id = :batch AND occurred_at <= :as_of
+            GROUP BY store_id, day
+            """
+        ),
+        params,
+    )
+    source_days: dict[str, set[date]] = {}
+    for store_id, day in observed:
+        source_days.setdefault(store_id, set()).add(day)
+    stores = await session.execute(
+        text(
+            """
+            SELECT store_id FROM price_source_rows WHERE batch_id = :batch
+            UNION
+            SELECT store_id FROM price_checks WHERE batch_id = :batch
+            """
+        ),
+        params,
+    )
+    rows = []
+    for store_id in sorted(store for (store,) in stores):
+        cells = []
+        seen = source_days.get(store_id, set())
+        for day in days:
+            products = counts.get((store_id, day))
+            if products is None and day not in seen:
+                cells.append({"day": day.isoformat(), "count": None})
+            else:
+                cells.append({"day": day.isoformat(), "count": products or 0})
+        rows.append({"store_id": store_id, "cells": cells})
+    return {"days": [day.isoformat() for day in days], "rows": rows}
 
 
 def _latest(rows: list[dict], moment_field: str, price_field: str, as_of: datetime):
