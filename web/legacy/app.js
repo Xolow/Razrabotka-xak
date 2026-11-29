@@ -82,6 +82,8 @@ const issueMessages = {
   "Expected a non-negative price fitting NUMERIC(18, 2)":
     "Укажите неотрицательную цену с точностью до копеек.",
   "Expected a valid date and time": "Укажите корректные дату и время.",
+  "Date outside the observation period": "Дата вне периода наблюдения.",
+  outside_observation_period: "Вне периода наблюдения.",
   "Identical duplicate skipped":
     "Строка пропущена, поскольку полностью дублирует предыдущую.",
   "Conflicting records share an identity":
@@ -1230,6 +1232,7 @@ function enhanceDateInput(input) {
     prevBtn.setAttribute("aria-label", labels[0]);
     nextBtn.setAttribute("aria-label", labels[1]);
     foot.hidden = view !== "days";
+    todayBtn.disabled = Boolean(input.max && dateStamp(today, false) > input.max);
     bodyEl.replaceChildren();
     if (view === "days") {
       const weekdays = node("div", undefined, "date-weekdays");
@@ -1239,6 +1242,7 @@ function enhanceDateInput(input) {
       for (const cell of buildDateCells(cursor.y, cursor.m)) {
         const day = node("button", String(cell.d), "date-day");
         day.type = "button";
+        day.disabled = Boolean(input.max && dateStamp(cell, false) > input.max);
         const selected = parsed && sameDay(parsed, cell);
         const roving = sameDay(focusDay, cell);
         const todayCell = sameDay(today, cell);
@@ -1313,6 +1317,7 @@ function enhanceDateInput(input) {
   }
 
   function pickDay(cell) {
+    if (input.max && dateStamp(cell, false) > input.max) return;
     gridFocus = { y: cell.y, m: cell.m, d: cell.d };
     cursor = { y: cell.y, m: cell.m };
     commit(dateStamp({ y: cell.y, m: cell.m, d: cell.d, h: draft.h, min: draft.min }, withTime));
@@ -1333,16 +1338,18 @@ function enhanceDateInput(input) {
     closeWidgetMenu();
     const parsed = parseDateStamp(readValue(), withTime);
     const now = todayParts();
+    const bounded = input.max && dateStamp(now, false) > input.max
+      ? parseDateStamp(input.max, false) : now;
     if (parsed) {
       cursor = { y: parsed.y, m: parsed.m };
       draft.h = parsed.h;
       draft.min = parsed.min;
       gridFocus = { y: parsed.y, m: parsed.m, d: parsed.d };
     } else {
-      cursor = { y: now.y, m: now.m };
+      cursor = { y: bounded.y, m: bounded.m };
       draft.h = now.h;
       draft.min = now.min;
-      gridFocus = { y: now.y, m: now.m, d: now.d };
+      gridFocus = { y: bounded.y, m: bounded.m, d: bounded.d };
     }
     view = "days";
     popover.hidden = false;
@@ -1367,6 +1374,7 @@ function enhanceDateInput(input) {
   });
   todayBtn.addEventListener("click", () => {
     const now = todayParts();
+    if (input.max && dateStamp(now, false) > input.max) return;
     cursor = { y: now.y, m: now.m };
     gridFocus = { y: now.y, m: now.m, d: now.d };
     view = "days";
@@ -1706,6 +1714,15 @@ function setBatch(batch, { show } = {}) {
   state.issueOffset = 0;
   state.day = null;
   if (batch) state.batches.set(batch.id, batch);
+  const lastDay = batch
+    ? new Intl.DateTimeFormat("sv-SE", { timeZone: batch.timezone }).format(new Date(batch.as_of))
+    : "";
+  for (const id of ["incident-from", "incident-to"]) {
+    const input = el(id);
+    if (!input) continue;
+    input.max = lastDay;
+    if (input.value > lastDay) input.value = "";
+  }
   filterForm.reset();
   el("check-store").replaceChildren(option("", "Все магазины"));
   renderBatchSelect();
@@ -2914,6 +2931,22 @@ async function upload(event) {
   const retry = el("job-retry");
   if (retry) retry.hidden = true;
   const body = new FormData(uploadForm);
+  const periodFrom = body.get("observation_from");
+  const periodTo = body.get("observation_to");
+  if (Boolean(periodFrom) !== Boolean(periodTo)) {
+    message("upload-error", "Укажите обе даты периода наблюдения.");
+    message("upload-status");
+    return;
+  }
+  if (periodFrom && periodFrom > periodTo) {
+    message("upload-error", "Начало периода не может быть позже конца.");
+    message("upload-status");
+    return;
+  }
+  if (!periodFrom) {
+    body.delete("observation_from");
+    body.delete("observation_to");
+  }
   const asOf = body.get("as_of");
   if (asOf) {
     const date = new Date(asOf);

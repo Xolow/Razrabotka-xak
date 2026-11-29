@@ -19,9 +19,17 @@ from .analysis_client import AnalysisCallError, analyze_reference
 from .artifacts import ANALYSIS_SCHEMA, DATASET_SCHEMA, dump_dataset, dump_time, load_analysis
 from .celery_app import celery_app
 from .files import Storage
-from .inputs import InputError, parse_sources
+from .inputs import InputError
 from .observability import attached_context, record_job, setup_telemetry, tracer
-from .service import add_batch, existing_batch, fingerprint
+from .observation import make_period
+from .service import (
+    ObservationInputError,
+    add_batch,
+    existing_batch,
+    fingerprint,
+    prepare_dataset,
+    resolve_upload_window,
+)
 from .settings import (
     analysis_target,
     database_url,
@@ -59,6 +67,8 @@ class RetryableError(Exception):
 
 
 def invalid_input_message(error: InputError) -> str:
+    if isinstance(error, ObservationInputError):
+        return str(error)
     text_value = str(error).lower()
     if text_value.startswith("labels"):
         target = "файле ценников"
@@ -228,7 +238,15 @@ async def pipeline(database, storage: Storage, job_id: str, claimed: dict, lost:
             item = files[kind]
             data = storage.read_checked(item["key"], item["sha256"], item["size"], "raw")
             sources[kind] = (item["filename"], data)
-        dataset = parse_sources(sources, claimed["timezone"])
+        recorded_period = claimed["manifest"].get("observation_period") or {}
+        requested = make_period(recorded_period.get("start"), recorded_period.get("end"))
+        try:
+            period, cutoff = resolve_upload_window(
+                sources, claimed["timezone"], claimed["as_of"], requested
+            )
+        except ValueError as exc:
+            raise ObservationInputError(str(exc)) from exc
+        dataset = prepare_dataset(sources, claimed["timezone"], cutoff, period)
     except InputError as exc:
         raise FatalJobError("invalid_input", invalid_input_message(exc), "parsing") from exc
     except (KeyError, ValueError, OSError) as exc:
@@ -255,7 +273,7 @@ async def pipeline(database, storage: Storage, job_id: str, claimed: dict, lost:
             key=normalized_key,
             digest=digest,
             size=len(normalized),
-            as_of=claimed["as_of"],
+            as_of=cutoff,
             print_delay_minutes=claimed["print_delay_minutes"],
             timeout=grpc_deadline_seconds(),
         )
@@ -300,10 +318,13 @@ async def pipeline(database, storage: Storage, job_id: str, claimed: dict, lost:
     key = fingerprint(
         sources,
         claimed["timezone"],
-        claimed["as_of"],
+        cutoff,
         claimed["print_delay_minutes"],
+        period,
     )
     manifest = dict(claimed["manifest"])
+    if period is not None:
+        manifest["observation_period"] = period.payload()
     manifest["normalized"] = {
         "key": normalized_key,
         "sha256": digest,

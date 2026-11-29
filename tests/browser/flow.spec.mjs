@@ -1,9 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 const nav = (page, view) => page.locator(`.navigation [data-view="${view}"]`);
 const uploadInput = (page, input) =>
   page.locator(`#upload-form input[name="${input}"]`);
+const participantDir = process.env.PRICING_PARTICIPANT_DATA_DIR ||
+  fileURLToPath(new URL("../../data/participants/", import.meta.url));
+const participantFiles = {
+  labels: join(participantDir, "price_labels.csv"),
+  cash_prices: join(participantDir, "cash_prices.csv"),
+  complaints: join(participantDir, "complaints.csv"),
+};
 
 function file(name, text) {
   return {
@@ -11,6 +21,10 @@ function file(name, text) {
     mimeType: "text/csv",
     buffer: Buffer.from(text),
   };
+}
+
+async function setControlValue(locator, value) {
+  await locator.evaluate((element, next) => { element.value = next; }, value);
 }
 
 function uploaded(page, path) {
@@ -42,6 +56,7 @@ test("загрузка, карточка проверки, история и в�
     page.getByRole("heading", { name: "Обзор расхождений" }),
   ).toBeVisible();
 
+  await expect(page.getByRole("button", { name: "Демо-данные" })).toHaveCount(0);
   await nav(page, "imports").click();
   await expect(
     page.getByRole("heading", { name: "Загрузки", exact: true }),
@@ -97,10 +112,14 @@ test("загрузка, карточка проверки, история и в�
   await expect(
     page.locator(`#import-batches [data-batch-id="${batch.id}"]`),
   ).toContainText("Выбрана");
-  await nav(page, "checks").click();
-  await page.locator("#check-store").selectOption(store);
+  await nav(page, "overview").click();
+  await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
+  await page.locator(`#store-rows .row-menu-trigger[data-store-id="${store}"]`).click();
+  await page.getByRole("menuitem", { name: "Смотреть проверки" }).click();
+  await expect(page.locator("#check-store")).toHaveValue(store);
   await page.locator("#check-filters [name=product_id]").fill("P-42");
-  await page.locator("#check-filters [name=current]").selectOption("true");
+  await page.locator("#check-filters [name=current] + .custom-select .custom-select-trigger").click();
+  await page.getByRole("option", { name: "Актуальные", exact: true }).click();
   await page.locator("#check-filters button[type=submit]").click();
   const row = page.locator("#check-rows tr").filter({ hasText: "P-42" });
   await expect(row).toHaveCount(1);
@@ -145,44 +164,23 @@ test("интерфейс открывается на узком экране б�
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  const store = `mobile-${randomUUID().slice(0, 8)}`;
+  const sources = {
+    labels: file("labels",
+      `store_id,product_id,price_label,label_type,changed_at,printed_at,source\n${store},P1,99.99,promo,2026-04-01T06:00:00Z,2026-04-01T06:10:00Z,prices\n`),
+    cash_prices: file("cash_prices",
+      `store_id,product_id,cash_price,active_from,source_price_list\n${store},P1,109.99,2026-04-01T06:00:00Z,PL-01\n`),
+    complaints: file("complaints", "case_id,store_id,product_id,complaint_time,text\n"),
+  };
+  const response = await page.request.post("/api/v1/batches", { multipart: sources });
+  expect(response.ok()).toBe(true);
+  const batch = await response.json();
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Обзор расхождений" }),
   ).toBeVisible();
-  await expect(page.locator("#demo-button")).toHaveCount(0);
-  await nav(page, "imports").click();
-  const store = `QA-${randomUUID().slice(0, 8)}`;
-  await uploadInput(page, "labels").setInputFiles(
-    file(
-      "labels",
-      "store_id,product_id,price_label,label_type,changed_at,printed_at,source\n" +
-        `${store},P-42,99.99,regular,2026-04-01T06:00:00Z,2026-04-01T06:10:00Z,ценообразование\n`,
-    ),
-  );
-  await uploadInput(page, "cash_prices").setInputFiles(
-    file(
-      "cash_prices",
-      "store_id,product_id,cash_price,active_from,source_price_list\n" +
-        `${store},P-42,109.99,2026-04-01T06:00:00Z,PL-01\n`,
-    ),
-  );
-  await uploadInput(page, "complaints").setInputFiles(
-    file(
-      "complaints",
-      "case_id,store_id,product_id,complaint_time,text\n" +
-        `C-42,${store},P-42,2026-04-01T08:00:00Z,текст\n`,
-    ),
-  );
-  const jobRequest = uploaded(page, "/api/v1/import-jobs");
-  await page.locator("#upload-form button[type=submit]").click();
-  const job = await (await jobRequest).json();
-  await expect
-    .poll(async () => {
-      const state = await page.request.get(`/api/v1/import-jobs/${job.job_id}`);
-      return (await state.json()).status;
-    })
-    .toBe("succeeded");
-  await nav(page, "overview").click();
+  await page.locator("#batch-select + .custom-select .custom-select-trigger").click();
+  await page.getByRole("option", { name: new RegExp(batch.id.slice(0, 6)) }).click();
   const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
   await expect(storeTrigger).toBeVisible();
   expect(
@@ -210,4 +208,77 @@ test("интерфейс открывается на узком экране б�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+});
+
+test("исходные CSV участников загружаются и открываются в аналитике", async ({ page }) => {
+  test.skip(!Object.values(participantFiles).every(existsSync), "Нужны исходные CSV участников");
+  test.setTimeout(180_000);
+  await page.goto("/");
+  await nav(page, "imports").click();
+  for (const [input, path] of Object.entries(participantFiles)) {
+    await uploadInput(page, input).setInputFiles(path);
+  }
+  const submitted = uploaded(page, "/api/v1/import-jobs");
+  await page.locator("#upload-form button[type=submit]").click();
+  const response = await submitted;
+  expect([200, 202]).toContain(response.status());
+  const job = await response.json();
+  await expect.poll(async () => {
+    const result = await page.request.get(`/api/v1/import-jobs/${job.job_id}`);
+    return (await result.json()).status;
+  }, { timeout: 140_000 }).toBe("succeeded");
+  const result = await (await page.request.get(`/api/v1/import-jobs/${job.job_id}`)).json();
+  const stats = `/api/v1/batches/${result.batch_id}`;
+  const batch = await (await page.request.get(stats)).json();
+  expect(batch.counts.labels).toBe(55454);
+  expect(batch.counts.cash_prices).toBe(55150);
+  expect(batch.counts.complaints).toBe(13748);
+  expect(batch.counts.import_issues).toBe(121121);
+  expect(new Date(batch.as_of).toISOString()).toBe("2026-04-21T20:59:59.999Z");
+  for (const endpoint of ["heatmap", "quality"]) {
+    const response = await page.request.get(`${stats}/${endpoint}`);
+    expect(response.ok()).toBe(true);
+    const result = await response.json();
+    expect(result.days).toHaveLength(21);
+    expect(result.days[0]).toBe("2026-04-01");
+    expect(result.days[20]).toBe("2026-04-21");
+  }
+  await expect(page.locator("#batch-select")).toHaveValue(batch.id);
+  await nav(page, "overview").click();
+  const heatmap = page.getByRole("region", { name: "Карта рисков по магазинам и дням" });
+  await expect(heatmap.getByRole("table")).toBeVisible();
+  await page.getByRole("button", { name: "Качество данных", exact: true }).click();
+  await expect(heatmap.getByRole("button", { name: /покрытие/i }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Демо-данные" })).toHaveCount(0);
+});
+
+test("границы периода задаются вместе и передаются включительно", async ({ page }) => {
+  await page.goto("/");
+  await nav(page, "imports").click();
+  for (const kind of ["labels", "cash_prices", "complaints"]) {
+    await uploadInput(page, kind).setInputFiles(file(kind, "header\n"));
+  }
+  const from = uploadInput(page, "observation_from");
+  const to = uploadInput(page, "observation_to");
+  await setControlValue(from, "2026-04-21");
+  await page.locator("#upload-form button[type=submit]").click();
+  await expect(page.locator("#upload-error")).toContainText("Укажите обе даты");
+  await setControlValue(to, "2026-04-01");
+  await page.locator("#upload-form button[type=submit]").click();
+  await expect(page.locator("#upload-error")).toContainText("Начало периода");
+  await setControlValue(from, "2026-04-01");
+  await setControlValue(to, "2026-04-21");
+  await setControlValue(uploadInput(page, "as_of"), "2026-04-21T09:00");
+  let requestBody;
+  await page.route("**/api/v1/import-jobs", async (route) => {
+    requestBody = route.request().postData();
+    await route.fulfill({ status: 400, contentType: "application/json", body: '{"detail":"test"}' });
+  });
+  await page.locator("#upload-form button[type=submit]").click();
+  await expect.poll(() => requestBody).toContain('name="observation_from"');
+  expect(requestBody).toContain("2026-04-01");
+  expect(requestBody).toContain('name="observation_to"');
+  expect(requestBody).toContain("2026-04-21");
+  expect(requestBody).toContain('name="as_of"');
+  expect(requestBody).toContain("2026-04-21T06:00:00.000Z");
 });

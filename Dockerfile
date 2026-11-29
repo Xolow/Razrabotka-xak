@@ -10,7 +10,6 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10002 --gid analysis --home /app --shell /usr/sbin/nologin analysis
 COPY --chown=app:app price_control ./price_control
 COPY --chown=app:app scripts/generate_data.py scripts/profiles.py scripts/large_profile.py ./scripts/
-COPY --chown=app:app tests/fixtures/case_min ./tests/fixtures/case_min
 COPY --chown=app:app alembic.ini ./alembic.ini
 COPY --chown=app:app alembic ./alembic
 USER app

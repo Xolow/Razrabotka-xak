@@ -6,49 +6,47 @@ from price_control.inputs import parse_sources, parse_tables
 from scripts.profiles import write_case, write_large
 
 
-def test_case_profile_keeps_the_screenshot_example(tmp_path: Path):
-    write_case(tmp_path, seed=7)
-    labels = (tmp_path / "labels.csv").read_text(encoding="utf-8")
-    complaints = (tmp_path / "complaints.csv").read_text(encoding="utf-8")
-    assert "103,45002,119.99,promo,2026-04-01 07:35,2026-04-02 10:00,promo" in labels
-    assert "C-003,103,45002,2026-04-01 19:20" in complaints
-    assert (tmp_path / "manifest.json").is_file()
-    assert (tmp_path / "expectations.json").is_file()
-    report = (tmp_path / "report.json").read_text(encoding="utf-8")
-    assert '"ok": true' in report
-
-
-def test_case_fixture_preserves_all_photo_rows(tmp_path: Path):
-    import csv
+def test_case_profile_exports_participant_bytes_and_actual_report(tmp_path: Path, monkeypatch):
     import json
 
-    write_case(tmp_path)
-    def rows(name):
-        with (tmp_path / f"{name}.csv").open(encoding="utf-8", newline="") as handle:
-            return list(csv.DictReader(handle))
+    source = tmp_path / "input"
+    source.mkdir()
+    data = {
+        "price_labels.csv": ("store_id,product_id,price_label,label_type,changed_at,printed_at,source\n"
+                             "S1,P1,10,regular,2026-04-01 08:00,,input\n"
+                             "S1,P1,broken,regular,2026-04-02 08:00,,input\n"),
+        "cash_prices.csv": ("store_id,product_id,cash_price,active_from,source_price_list\n"
+                            "S1,P1,11,2026-04-02 08:00,PL\n"),
+        "complaints.csv": ("case_id,store_id,product_id,complaint_time,text\n"
+                           "C1,S1,P1,2026-04-02 10:00,check\n"),
+    }
+    for filename, text in data.items():
+        (source / filename).write_bytes(text.encode("utf-8"))
+    monkeypatch.setenv("PRICING_PARTICIPANT_DATA_DIR", str(source))
+    output = tmp_path / "export"
+    write_case(output, seed=7)
+    for filename in data:
+        assert (output / filename).read_bytes() == (source / filename).read_bytes()
+    manifest = json.loads((output / "manifest.json").read_text())
+    report = json.loads((output / "report.json").read_text())
+    assert (manifest["observation_from"], manifest["observation_to"]) == (
+        "2026-04-01",
+        "2026-04-21",
+    )
+    assert report["observation_period"] == {"start": "2026-04-01", "end": "2026-04-21"}
+    assert (manifest["stores"], manifest["products"], manifest["days"]) == (1, 1, 2)
+    assert report["ok"] is True
+    assert report["rows"] == {"labels": 2, "cash_prices": 1, "complaints": 1}
+    assert report["accepted_rows"]["labels"] == 1
+    assert report["issues"]["invalid_value"] == 1
 
-    labels = rows("labels")
-    cash = rows("cash_prices")
-    complaints = rows("complaints")
-    assert [(r["store_id"], r["product_id"], r["price_label"], r["label_type"], r["source"]) for r in labels] == [
-        ("101", "45001", "89.99", "regular", "price_order"),
-        ("101", "45002", "129.99", "promo", "promo"),
-        ("101", "45003", "59.99", "regular", "price_order"),
-        ("102", "45001", "91.99", "regular", "price_order"),
-        ("102", "45004", "199.99", "promo", "promo"),
-        ("103", "45002", "119.99", "promo", "promo"),
-    ]
-    assert [(r["store_id"], r["product_id"], r["cash_price"], r["source_price_list"]) for r in cash] == [
-        ("101", "45001", "89.99", "PL-1001"), ("101", "45002", "139.99", "PL-1001"),
-        ("101", "45003", "59.99", "PL-1001"), ("102", "45001", "91.99", "PL-1002"),
-        ("102", "45004", "209.99", "PL-1002"), ("103", "45002", "139.99", "PL-1003"),
-    ]
-    assert [r["text"] for r in complaints] == [
-        "На полке 129.99, на кассе 139.99", "Акционный ценник, но скидки нет",
-        "Цена на ценнике ниже, кассир долго разбирался",
-    ]
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
-    assert (manifest["stores"], manifest["products"], manifest["days"]) == (3, 4, 2)
+
+def test_case_profile_requires_participant_files(tmp_path: Path, monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("PRICING_PARTICIPANT_DATA_DIR", str(tmp_path / "missing"))
+    with pytest.raises((FileNotFoundError, ValueError)):
+        write_case(tmp_path / "output")
 
 
 def test_small_large_profile_is_deterministic(tmp_path: Path):

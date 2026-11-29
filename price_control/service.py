@@ -10,7 +10,20 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import String, case, cast, distinct, func, insert, select, text, tuple_, update
+from sqlalchemy import (
+    Date,
+    String,
+    case,
+    cast,
+    distinct,
+    func,
+    insert,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,11 +33,14 @@ from .features import (
     build_timeline,
     position_kind,
     priority_reasons,
+    reporting_days,
     select_priority,
     visible_group,
 )
 from .features import heatmap as build_heatmap
-from .inputs import Dataset, parse_sources
+from .inputs import Dataset, InputError, parse_sources
+from .observation import ObservationPeriod, validate_observations
+from .participant_data import observation_period_for_sources
 from .quality_detail import read_quality_detail
 from .replay import replay_slice
 from .rules import (
@@ -81,6 +97,10 @@ class InvalidTransition(ValueError):
     pass
 
 
+class ObservationInputError(InputError):
+    """A valid source format with an invalid observation window."""
+
+
 class DerivedMissing(RuntimeError):
     """A large batch has no prepared aggregate for this screen."""
 
@@ -94,6 +114,7 @@ def fingerprint(
     timezone: str,
     cutoff: datetime | None,
     print_delay_minutes: int,
+    period: ObservationPeriod | None = None,
 ) -> str:
     digest = sha256()
     args = [
@@ -101,6 +122,8 @@ def fingerprint(
         timezone,
         str(print_delay_minutes),
         cutoff.astimezone(UTC).isoformat() if cutoff else "",
+        period.start.isoformat() if period else "",
+        period.end.isoformat() if period else "",
     ]
     for value in args:
         digest.update(value.encode())
@@ -119,9 +142,44 @@ def calculate(
     timezone: str,
     as_of: datetime | None,
     print_delay_minutes: int,
+    period: ObservationPeriod | None = None,
 ) -> tuple[Dataset, Analysis]:
-    dataset = parse_sources(sources, timezone)
-    return dataset, analyze(dataset, as_of=as_of, print_delay_minutes=print_delay_minutes)
+    period, cutoff = resolve_upload_window(sources, timezone, as_of, period)
+    dataset = prepare_dataset(sources, timezone, cutoff, period)
+    return dataset, analyze(dataset, as_of=cutoff, print_delay_minutes=print_delay_minutes)
+
+
+def resolve_upload_window(
+    sources: FingerprintSources,
+    timezone: str,
+    as_of: datetime | None,
+    requested: ObservationPeriod | None,
+) -> tuple[ObservationPeriod | None, datetime | None]:
+    period = observation_period_for_sources(sources, requested)
+    validate_observations(Dataset(), timezone, as_of=as_of, period=period)
+    if as_of is None and period is not None:
+        as_of = period.cutoff(ZoneInfo(timezone))
+    return period, as_of
+
+
+def prepare_dataset(
+    sources: FingerprintSources,
+    timezone: str,
+    as_of: datetime | None,
+    period: ObservationPeriod | None,
+) -> Dataset:
+    dataset = parse_sources(sources, timezone, period=period)
+    try:
+        validate_observations(dataset, timezone, as_of=as_of, period=period)
+    except ValueError as error:
+        raise ObservationInputError(str(error)) from error
+    return dataset
+
+
+def visible_batch_conditions():
+    local_cutoff = cast(func.timezone(Batch.timezone, Batch.as_of), Date)
+    local_today = cast(func.timezone(Batch.timezone, func.current_timestamp()), Date)
+    return Batch.published.is_(True), local_cutoff <= local_today
 
 
 def batch_statistics(dataset: Dataset, result: Analysis) -> dict:
@@ -230,6 +288,7 @@ async def write_part(
     detected_at: datetime,
     *,
     disjoint_pairs: bool = False,
+    continuous_calendar: bool = False,
 ) -> None:
     """Insert one part into an existing batch. The caller owns the transaction."""
     await _copy_source_rows(session, batch, dataset)
@@ -265,7 +324,15 @@ async def write_part(
         checks.append(check)
         session.add(check)
     await session.flush()
-    await _store_derived(session, batch, dataset, result, checks, disjoint_pairs=disjoint_pairs)
+    await _store_derived(
+        session,
+        batch,
+        dataset,
+        result,
+        checks,
+        disjoint_pairs=disjoint_pairs,
+        continuous_calendar=continuous_calendar,
+    )
 
 
 def _pair_state_dict(row: PairState) -> dict:
@@ -297,7 +364,16 @@ async def _pair_states_for(session, batch_id, keys: list[tuple[str, str]]) -> di
     return found
 
 
-async def _store_derived(session, batch, dataset, result, checks, *, disjoint_pairs=False) -> None:
+async def _store_derived(
+    session,
+    batch,
+    dataset,
+    result,
+    checks,
+    *,
+    disjoint_pairs=False,
+    continuous_calendar=False,
+) -> None:
     """Quality cells, block reasons and comparison snapshots for this part."""
     cells = quality_snapshot(
         dataset.labels,
@@ -310,6 +386,7 @@ async def _store_derived(session, batch, dataset, result, checks, *, disjoint_pa
         timezone=batch.timezone,
         as_of=result.as_of,
         part_id=dataset.part_id,
+        continuous_calendar=continuous_calendar,
     )
     for cell in cells:
         session.add(
@@ -693,40 +770,81 @@ async def _heatmap_aggregated(session: AsyncSession, batch: Batch) -> dict:
         return {"days": [], "rows": []}
     first = first_at.astimezone(zone).date()
     last = as_of.astimezone(zone).date()
-    days: list[date] = []
-    cursor = first
-    while cursor <= last:
-        days.append(cursor)
-        cursor += timedelta(days=1)
-    params: dict = {"batch": batch.id, "as_of": as_of, "tz": batch.timezone}
-    value_rows = []
-    for index, day in enumerate(days):
-        start, end = _bounds(day, zone)
-        params[f"d{index}"] = day
-        params[f"s{index}"] = start
-        params[f"e{index}"] = end
-        value_rows.append(
-            f"(CAST(:d{index} AS date), CAST(:s{index} AS timestamptz), CAST(:e{index} AS timestamptz))"
-        )
-    counted = await session.execute(
-        text(
-            f"""
-            SELECT bounds.day, c.store_id, count(DISTINCT c.product_id)
-            FROM (VALUES {", ".join(value_rows)}) AS bounds(day, day_start, day_end)
-            JOIN price_checks c
-              ON c.batch_id = :batch
-             AND c.started_at <= :as_of
-             AND c.started_at < bounds.day_end
-             AND (c.ended_at IS NULL OR c.ended_at > bounds.day_start)
-             AND position('price_difference' in c.reason_codes::text) > 0
-            GROUP BY bounds.day, c.store_id
-            """
-        ),
-        params,
-    )
     counts: dict[tuple[str, date], int] = {}
-    for day, store_id, products in counted:
-        counts[(store_id, day)] = int(products)
+    if (last - first).days + 1 <= 366:
+        days = reporting_days(
+            [first_at], timezone=batch.timezone, as_of=as_of, first_observed=first
+        )
+    else:
+        observed = await session.execute(
+            text(
+                """
+                SELECT day FROM (
+                    SELECT (occurred_at AT TIME ZONE :tz)::date AS day
+                    FROM price_source_rows
+                    WHERE batch_id = :batch AND occurred_at <= :as_of
+                    UNION
+                    SELECT (started_at AT TIME ZONE :tz)::date AS day
+                    FROM price_checks
+                    WHERE batch_id = :batch AND started_at <= :as_of
+                      AND position('price_difference' in reason_codes::text) > 0
+                    UNION
+                    SELECT (ended_at AT TIME ZONE :tz)::date AS day
+                    FROM price_checks
+                    WHERE batch_id = :batch AND started_at <= :as_of AND ended_at <= :as_of
+                      AND position('price_difference' in reason_codes::text) > 0
+                ) observed_days
+                WHERE day >= :first_day AND day <= :last_day
+                ORDER BY day
+                """
+            ),
+            {
+                "batch": batch.id,
+                "as_of": as_of,
+                "tz": batch.timezone,
+                "first_day": first,
+                "last_day": last,
+            },
+        )
+        days = reporting_days(
+            [row.day for row in observed],
+            timezone=batch.timezone,
+            as_of=as_of,
+            first_observed=first,
+        )
+
+    # Keep below PostgreSQL's 65,535 bind-parameter ceiling, even if a sparse
+    # source still contains observations on tens of thousands of distinct days.
+    for offset in range(0, len(days), 10_000):
+        page = days[offset : offset + 10_000]
+        page_params: dict = {"batch": batch.id, "as_of": as_of}
+        value_rows = []
+        for index, day in enumerate(page):
+            start, end = _bounds(day, zone)
+            page_params[f"d{index}"] = day
+            page_params[f"s{index}"] = start
+            page_params[f"e{index}"] = end
+            value_rows.append(
+                f"(CAST(:d{index} AS date), CAST(:s{index} AS timestamptz), CAST(:e{index} AS timestamptz))"
+            )
+        counted = await session.execute(
+            text(
+                f"""
+                SELECT bounds.day, c.store_id, count(DISTINCT c.product_id)
+                FROM (VALUES {", ".join(value_rows)}) AS bounds(day, day_start, day_end)
+                JOIN price_checks c
+                  ON c.batch_id = :batch
+                 AND c.started_at <= :as_of
+                 AND c.started_at < bounds.day_end
+                 AND (c.ended_at IS NULL OR c.ended_at > bounds.day_start)
+                 AND position('price_difference' in c.reason_codes::text) > 0
+                GROUP BY bounds.day, c.store_id
+                """
+            ),
+            page_params,
+        )
+        for day, store_id, products in counted:
+            counts[(store_id, day)] = int(products)
     observed = await session.execute(
         text(
             """
@@ -736,7 +854,7 @@ async def _heatmap_aggregated(session: AsyncSession, batch: Batch) -> dict:
             GROUP BY store_id, day
             """
         ),
-        params,
+        {"batch": batch.id, "as_of": as_of, "tz": batch.timezone},
     )
     source_days: dict[str, set[date]] = {}
     for store_id, day in observed:
@@ -749,7 +867,7 @@ async def _heatmap_aggregated(session: AsyncSession, batch: Batch) -> dict:
             SELECT store_id FROM price_checks WHERE batch_id = :batch
             """
         ),
-        params,
+        {"batch": batch.id},
     )
     rows = []
     for store_id in sorted(store for (store,) in stores):
@@ -1045,6 +1163,10 @@ async def summary(session: AsyncSession, batch: Batch) -> Summary:
 
 def cast_reason():
     return cast(Check.reason_codes, String).contains("price_difference")
+
+
+def check_day_conditions(start: datetime, end: datetime):
+    return Check.started_at < end, or_(Check.ended_at.is_(None), Check.ended_at > start), cast_reason()
 
 
 def _volume(batch: Batch) -> int:
@@ -1456,14 +1578,16 @@ def _quality_frame(batch, cells: dict, extra_stores: set) -> dict:
     stores = set(batch.metrics) | extra_stores
     if not cells or not stores:
         return {"mode": "quality", "rule": QUALITY_RULE, "days": [], "rows": []}
-    measured_days = [day for _store, day in cells]
-    first = date.fromisoformat(min(measured_days))
-    last = date.fromisoformat(max(measured_days))
-    days = []
-    cursor = first
-    while cursor <= last:
-        days.append(cursor.isoformat())
-        cursor += timedelta(days=1)
+    measured_days = [date.fromisoformat(day) for _store, day in cells]
+    days = [
+        day.isoformat()
+        for day in reporting_days(
+            measured_days,
+            timezone=batch.timezone,
+            as_of=batch.as_of,
+            first_observed=min(measured_days),
+        )
+    ]
     rows = []
     for store_id in sorted(stores):
         line = []

@@ -11,7 +11,7 @@ from .inputs import CashRow, Dataset, LabelRow
 
 Position = tuple[str, str]
 PROMO_TYPES = frozenset({"promo", "promotion", "промо", "акция", "акционный", "акционная"})
-ANALYSIS_REVISION = 2
+ANALYSIS_REVISION = 3
 PRINT_CODES = frozenset({"print_late", "print_pending", "print_time_invalid"})
 
 

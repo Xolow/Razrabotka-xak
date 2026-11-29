@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -20,16 +20,18 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import String, cast, or_, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from . import service
 from .export import stream_checks, workbook
+from .features import _bounds
 from .files import Storage, storage_writable
 from .inputs import MAX_BYTES, InputError
 from .jobs import JobRejected, accept_import, job_result, list_jobs, read_job
 from .observability import current_context, instrument_app, instrument_engine, setup_telemetry
+from .observation import make_period
 from .replay import ReplayQueryError, parse_replay_moment
 from .schemas import (
     BatchResult,
@@ -74,13 +76,23 @@ batches = APIRouter(prefix="/batches", tags=["Загрузки"])
 
 
 async def get_batch(batch_id: UUID, session: Session) -> Batch:
-    batch = await session.get(Batch, batch_id)
-    if batch is None or not batch.published:
+    batch = await session.scalar(
+        select(Batch).where(Batch.id == batch_id, *service.visible_batch_conditions())
+    )
+    if batch is None:
         raise HTTPException(404, "Загрузка не найдена")
     return batch
 
 
 BatchDependency = Annotated[Batch, Depends(get_batch)]
+
+
+def _upload_window(sources, timezone, cutoff, observation_from, observation_to):
+    try:
+        period = make_period(observation_from, observation_to)
+        return service.resolve_upload_window(sources, timezone, cutoff, period)
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @batches.post("", response_model=BatchResult, status_code=201)
@@ -92,6 +104,8 @@ async def upload(
     cash_prices: Annotated[UploadFile, File(description="Таблица кассовых цен")],
     complaints: Annotated[UploadFile, File(description="Таблица обращений")],
     as_of: Annotated[AwareDatetime | None, Form()] = None,
+    observation_from: Annotated[str | None, Form(description="Начало периода, ГГГГ-ММ-ДД")] = None,
+    observation_to: Annotated[str | None, Form(description="Конец периода, ГГГГ-ММ-ДД")] = None,
     print_delay_minutes: Annotated[int, Form(ge=0, le=10080)] = 120,
 ) -> Batch:
     files = {"labels": labels, "cash_prices": cash_prices, "complaints": complaints}
@@ -111,7 +125,8 @@ async def upload(
     except OverflowError as error:
         raise HTTPException(422, "Дата среза вне допустимого диапазона UTC") from error
     timezone = request.app.state.timezone
-    key = service.fingerprint(sources, timezone, cutoff, print_delay_minutes)
+    period, cutoff = _upload_window(sources, timezone, cutoff, observation_from, observation_to)
+    key = service.fingerprint(sources, timezone, cutoff, print_delay_minutes, period)
     replay = await service.existing_batch(session, key)
     if replay is not None:
         response.status_code = 200
@@ -120,7 +135,7 @@ async def upload(
     await session.rollback()
     try:
         dataset, result = await run_in_threadpool(
-            service.calculate, sources, timezone, cutoff, print_delay_minutes
+            service.calculate, sources, timezone, cutoff, print_delay_minutes, period
         )
     except (InputError, ValueError, OverflowError) as error:
         raise HTTPException(422, str(error)) from error
@@ -141,7 +156,7 @@ async def upload(
 
 @batches.get("", response_model=Page[BatchResult])
 async def list_batches(session: Session, offset: Offset = 0, limit: Limit = 50):
-    statement = select(Batch).where(Batch.published.is_(True))
+    statement = select(Batch).where(*service.visible_batch_conditions())
     items = await session.scalars(
         statement.order_by(Batch.uploaded_at.desc(), Batch.id).offset(offset).limit(limit)
     )
@@ -209,13 +224,8 @@ async def check_list(
             Check.ended_at.is_(None) if current else Check.ended_at.is_not(None)
         )
     if day is not None:
-        zone = ZoneInfo(batch.timezone)
-        start = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), time.min, tzinfo=zone)
-        statement = statement.where(
-            Check.started_at < start + timedelta(days=1),
-            or_(Check.ended_at.is_(None), Check.ended_at > start),
-            cast(Check.reason_codes, String).contains("price_difference"),
-        )
+        _, bounds = _reporting_day(batch, day)
+        statement = statement.where(*service.check_day_conditions(*bounds))
     items = await session.scalars(
         statement.order_by(*service.ordered_checks()).offset(offset).limit(limit)
     )
@@ -259,10 +269,7 @@ async def quality_pairs(
     offset: Offset = 0,
     limit: Limit = 50,
 ):
-    try:
-        moment = datetime.strptime(day, "%Y-%m-%d").date()
-    except ValueError as error:
-        raise HTTPException(422, "Укажите день в формате ГГГГ-ММ-ДД") from error
+    moment, _ = _reporting_day(batch, day)
     try:
         return await service.quality_detail(
             session,
@@ -360,16 +367,21 @@ async def incident_timeline(
         raise HTTPException(404, str(error)) from error
 
 
-def _period(batch: Batch, date_from: str | None, date_to: str | None):
+def _reporting_day(batch: Batch, value: str) -> tuple[date, tuple[datetime, datetime]]:
     zone = ZoneInfo(batch.timezone)
-    start = None
-    end = None
-    if date_from:
-        start = datetime.combine(datetime.strptime(date_from, "%Y-%m-%d").date(), time.min, tzinfo=zone)
-        start = start.astimezone(UTC)
-    if date_to:
-        end = datetime.combine(datetime.strptime(date_to, "%Y-%m-%d").date(), time.min, tzinfo=zone)
-        end = (end + timedelta(days=1)).astimezone(UTC)
+    try:
+        day = date.fromisoformat(value)
+        bounds = _bounds(day, zone)
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(422, "Укажите корректный календарный день в формате ГГГГ-ММ-ДД") from error
+    if day > batch.as_of.astimezone(zone).date():
+        raise HTTPException(422, "День фильтра должен быть не позже даты среза загрузки")
+    return day, bounds
+
+
+def _period(batch: Batch, date_from: str | None, date_to: str | None):
+    start = _reporting_day(batch, date_from)[1][0] if date_from else None
+    end = _reporting_day(batch, date_to)[1][1] if date_to else None
     if start is not None and end is not None and start >= end:
         raise HTTPException(422, "Дата начала периода должна быть не позже даты окончания")
     return start, end
@@ -383,10 +395,8 @@ async def compare(
     offset: Offset = 0,
     limit: Limit = 100,
 ):
-    previous = await session.get(Batch, previous_id)
-    current = await session.get(Batch, current_id)
-    if previous is None or not previous.published or current is None or not current.published:
-        raise HTTPException(404, "Загрузка не найдена")
+    previous = await get_batch(previous_id, session)
+    current = await get_batch(current_id, session)
     try:
         return await service.compare_batches(session, previous, current, offset=offset, limit=limit)
     except service.DerivedMissing as error:
@@ -447,6 +457,7 @@ async def export_csv(
     day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
 ):
     database = request.app.state.database
+    day_bounds = _reporting_day(batch, day)[1] if day is not None else None
 
     async def body():
         async with database.sessions() as session:
@@ -458,7 +469,7 @@ async def export_csv(
                 risk=risk,
                 status=status,
                 current=current,
-                day=day,
+                day_bounds=day_bounds,
             ):
                 yield chunk
 
@@ -478,9 +489,7 @@ async def replay_check(
     item = await session.get(Check, check_id)
     if item is None:
         raise HTTPException(404, "Проверка не найдена")
-    batch = await session.get(Batch, item.batch_id)
-    if batch is None or not batch.published:
-        raise HTTPException(404, "Загрузка не найдена")
+    batch = await get_batch(item.batch_id, session)
     try:
         moment = parse_replay_moment(as_of, batch.as_of)
     except ReplayQueryError as error:
@@ -493,6 +502,7 @@ async def detail(check_id: UUID, session: Session):
     item = await session.get(Check, check_id)
     if item is None:
         raise HTTPException(404, "Проверка не найдена")
+    await get_batch(item.batch_id, session)
     return await service.check_detail(session, item)
 
 
@@ -501,6 +511,7 @@ async def update_status(check_id: UUID, update: StatusUpdate, session: Session):
     item = await session.get(Check, check_id, with_for_update=True)
     if item is None:
         raise HTTPException(404, "Проверка не найдена")
+    await get_batch(item.batch_id, session)
     try:
         await service.record_status(session, item, update.status, update.note)
     except service.InvalidTransition as error:
@@ -534,6 +545,8 @@ async def create_import_job(
     cash_prices: Annotated[UploadFile, File(description="Таблица кассовых цен")],
     complaints: Annotated[UploadFile, File(description="Таблица обращений")],
     as_of: Annotated[str | None, Form()] = None,
+    observation_from: Annotated[str | None, Form(description="Начало периода, ГГГГ-ММ-ДД")] = None,
+    observation_to: Annotated[str | None, Form(description="Конец периода, ГГГГ-ММ-ДД")] = None,
     print_delay_minutes: Annotated[int, Form(ge=0, le=10080)] = 120,
 ):
     """Принять три файла и поставить фоновое задание. Повтор отдаёт то же задание."""
@@ -551,13 +564,18 @@ async def create_import_job(
     finally:
         for upload_file in uploads.values():
             await upload_file.close()
+    timezone = request.app.state.timezone
+    period, cutoff = _upload_window(
+        sources, timezone, _cutoff(as_of), observation_from, observation_to
+    )
     try:
         job, status = await accept_import(
             session,
             request.app.state.storage,
             sources=sources,
-            timezone=request.app.state.timezone,
-            as_of=_cutoff(as_of),
+            timezone=timezone,
+            as_of=cutoff,
+            period=period,
             print_delay_minutes=print_delay_minutes,
             trace_context=current_context(),
         )

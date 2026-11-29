@@ -6,7 +6,7 @@ prices or inspection statuses.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,7 @@ from .glossary import label_type_text
 
 MISSING = frozenset({"source_conflict", "label_missing", "cash_price_missing"})
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
+MAX_DENSE_REPORTING_DAYS = 366
 
 
 def parse_time(value):
@@ -26,6 +27,40 @@ def parse_time(value):
     if moment.utcoffset() is None:
         moment = moment.replace(tzinfo=UTC)
     return moment.astimezone(UTC)
+
+
+def reporting_days(observed, *, timezone: str, as_of: datetime, first_observed=None) -> list[date]:
+    """Use daily dates for spans up to a year; longer spans stay observation-sparse.
+
+    Sparse calendars include every observed local date plus the local as-of date.
+    ``first_observed`` can keep the original calendar start independent of diagnostic
+    dates added to the sparse set.
+    """
+    zone = ZoneInfo(timezone)
+    cutoff = parse_time(as_of)
+    observed_dates: set[date] = set()
+    for value in observed:
+        day = (
+            value
+            if isinstance(value, date) and not isinstance(value, datetime)
+            else parse_time(value).astimezone(zone).date()
+        )
+        if day <= cutoff.astimezone(zone).date():
+            observed_dates.add(day)
+    if not observed_dates:
+        return []
+    first_value = first_observed if first_observed is not None else min(observed_dates)
+    first = (
+        first_value
+        if isinstance(first_value, date) and not isinstance(first_value, datetime)
+        else parse_time(first_value).astimezone(zone).date()
+    )
+    last = cutoff.astimezone(zone).date()
+    if first > last:
+        return []
+    if (last - first).days + 1 <= MAX_DENSE_REPORTING_DAYS:
+        return [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
+    return sorted(day for day in observed_dates | {last} if first <= day <= last)
 
 
 def decimal(value):
@@ -225,12 +260,19 @@ def heatmap(checks, source_moments: dict[str, list[datetime]], *, timezone: str,
     if not observed:
         return {"days": [], "rows": []}
     first = min(observed).astimezone(zone).date()
-    last = as_of.astimezone(zone).date()
-    days = []
-    cursor = first
-    while cursor <= last:
-        days.append(cursor)
-        cursor += timedelta(days=1)
+    diagnostic_moments = []
+    for check in checks:
+        if "price_difference" not in (check.reason_codes or []) or check.started_at > as_of:
+            continue
+        diagnostic_moments.append(check.started_at)
+        if check.ended_at is not None and check.ended_at <= as_of:
+            diagnostic_moments.append(check.ended_at)
+    days = reporting_days(
+        [*observed, *diagnostic_moments],
+        timezone=timezone,
+        as_of=as_of,
+        first_observed=first,
+    )
     stores = sorted(set(source_moments) | {check.store_id for check in checks})
     priced = [check for check in checks if "price_difference" in (check.reason_codes or [])]
     rows = []

@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openpyxl import load_workbook
 
+from .observation import ObservationPeriod
+
 
 class InputError(ValueError):
     """The input file cannot be interpreted structurally."""
@@ -96,6 +98,11 @@ HEADERS = {
     ),
     "cash_prices": ("store_id", "product_id", "cash_price", "active_from", "source_price_list"),
     "complaints": ("case_id", "store_id", "product_id", "complaint_time", "text"),
+}
+PRIMARY_TIMES = {
+    "labels": "changed_at",
+    "cash_prices": "active_from",
+    "complaints": "complaint_time",
 }
 MAX_BYTES = 20 * 1024 * 1024
 MAX_UNCOMPRESSED = 100 * 1024 * 1024
@@ -208,6 +215,7 @@ def parse_sources(
     *,
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
+    period: ObservationPeriod | None = None,
 ) -> Dataset:
     if set(sources) != set(HEADERS):
         raise InputError("Exactly labels, cash_prices and complaints sources are required")
@@ -220,6 +228,7 @@ def parse_sources(
         timezone,
         part_id=part_id,
         complaint_marks=complaint_marks,
+        period=period,
     )
 
 
@@ -229,6 +238,7 @@ def parse_tables(
     *,
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
+    period: ObservationPeriod | None = None,
 ) -> Dataset:
     """Validate already split rows. `tables` maps a source name to `(line, cells)`."""
     if set(tables) != set(HEADERS):
@@ -239,7 +249,7 @@ def parse_tables(
         raise InputError(f"Unknown timezone: {timezone}") from exc
     dataset = Dataset(part_id=part_id)
     for name, headers in HEADERS.items():
-        _ingest(dataset, name, headers, tables[name], tz, complaint_marks)
+        _ingest(dataset, name, headers, tables[name], tz, complaint_marks, period)
     return dataset
 
 
@@ -249,6 +259,7 @@ def parse_part_files(
     *,
     part_id: str = "",
     complaint_marks: Mapping[int, str] | None = None,
+    period: ObservationPeriod | None = None,
 ) -> Dataset:
     """Read one manifest part from CSV paths. An omitted source contains no rows."""
     tables = {
@@ -260,6 +271,7 @@ def parse_part_files(
         timezone,
         part_id=part_id,
         complaint_marks=complaint_marks,
+        period=period,
     )
 
 
@@ -294,7 +306,31 @@ def remember_price_block(dataset: Dataset, pair: tuple[str, str], event: PriceBl
         dataset.block_times.setdefault(pair, []).append(event.occurred_at)
 
 
-def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
+def _record_complaint_mark(dataset, number, code, case_id, conflicting_cases) -> None:
+    message = (
+        "Identical duplicate skipped"
+        if code == "duplicate"
+        else "Conflicting records share an identity"
+    )
+    dataset.issues.append(Issue("complaints", number, "", code, message, dataset.part_id))
+    if code == "conflict":
+        conflicting_cases.add(case_id)
+
+
+def _outside_period(dataset, name, number, field) -> None:
+    dataset.issues.append(
+        Issue(
+            name,
+            number,
+            field,
+            "outside_observation_period",
+            "Date outside the observation period",
+            dataset.part_id,
+        )
+    )
+
+
+def _ingest(dataset, name, headers, rows, tz, complaint_marks, period) -> None:
     nonempty = [(number, row) for number, row in rows if any(_string(value) for value in row)]
     if not nonempty:
         raise InputError(f"{name}: missing headers")
@@ -305,20 +341,17 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
     indexes = {key: names.index(key) for key in headers}
     seen = {}
     conflicting_cases = set()
-    time_field = {"labels": "changed_at", "cash_prices": "active_from"}.get(name)
+    time_field = PRIMARY_TIMES[name]
     for number, values in nonempty[1:]:
-        raw = {key: values[index] if index < len(values) else None for key, index in indexes.items()}
+        raw = {
+            key: values[index] if index < len(values) else None for key, index in indexes.items()
+        }
         pair = (_string(raw.get("store_id")), _string(raw.get("product_id")))
-        if name == "complaints" and complaint_marks and number in complaint_marks:
-            code = complaint_marks[number]
-            message = (
-                "Identical duplicate skipped"
-                if code == "duplicate"
-                else "Conflicting records share an identity"
+        mark = complaint_marks.get(number) if name == "complaints" and complaint_marks else None
+        if mark is not None and period is None:
+            _record_complaint_mark(
+                dataset, number, mark, _string(raw["case_id"]), conflicting_cases
             )
-            dataset.issues.append(Issue(name, number, "", code, message, dataset.part_id))
-            if code == "conflict":
-                conflicting_cases.add(_string(raw.get("case_id")))
             continue
         parsed = {}
         invalid = False
@@ -347,13 +380,27 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
                     parsed[key] = None
                 else:
                     invalid = True
+        if period is not None:
+            primary_time = parsed.get(time_field)
+            if primary_time is not None and not period.contains(primary_time, tz):
+                _outside_period(dataset, name, number, time_field)
+                continue
+            print_time = parsed.get("printed_at")
+            if print_time is not None and not period.contains(print_time, tz):
+                _outside_period(dataset, name, number, "printed_at")
+                parsed["printed_at"] = None
         if invalid:
             if name != "complaints" and _known_pair(pair):
                 remember_price_block(
                     dataset,
                     pair,
-                    PriceBlockEvent("invalid", parsed.get(time_field), name, number, dataset.part_id),
+                    PriceBlockEvent(
+                        "invalid", parsed.get(time_field), name, number, dataset.part_id
+                    ),
                 )
+            continue
+        if mark is not None:
+            _record_complaint_mark(dataset, number, mark, parsed["case_id"], conflicting_cases)
             continue
         cls = {"labels": LabelRow, "cash_prices": CashRow, "complaints": ComplaintRow}[name]
         row = cls(**parsed, row_number=number)
@@ -368,7 +415,14 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
         if identity in seen:
             if payload == seen[identity]:
                 dataset.issues.append(
-                    Issue(name, number, "", "duplicate", "Identical duplicate skipped", dataset.part_id)
+                    Issue(
+                        name,
+                        number,
+                        "",
+                        "duplicate",
+                        "Identical duplicate skipped",
+                        dataset.part_id,
+                    )
                 )
             else:
                 dataset.issues.append(
@@ -385,7 +439,9 @@ def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
                     remember_price_block(
                         dataset,
                         pair,
-                        PriceBlockEvent("conflict", parsed[time_field], name, number, dataset.part_id),
+                        PriceBlockEvent(
+                            "conflict", parsed[time_field], name, number, dataset.part_id
+                        ),
                     )
                 else:
                     conflicting_cases.add(parsed["case_id"])

@@ -5,14 +5,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .files import Storage, StorageError
+from .observation import ObservationPeriod
 from .schemas import ImportJobResult, JobError
-from .service import existing_batch, fingerprint
-from .storage import ImportJob, ImportOutbox
+from .service import existing_batch, fingerprint, visible_batch_conditions
+from .storage import Batch, ImportJob, ImportOutbox
 
 ACTIVE = frozenset({"queued", "running"})
 
@@ -53,9 +54,10 @@ async def accept_import(
     as_of: datetime | None,
     print_delay_minutes: int,
     trace_context: dict | None,
+    period: ObservationPeriod | None = None,
 ) -> tuple[ImportJob, int]:
     cutoff = as_of.astimezone(UTC) if as_of is not None else None
-    key = fingerprint(sources, timezone, cutoff, print_delay_minutes)
+    key = fingerprint(sources, timezone, cutoff, print_delay_minutes, period)
     existing = await session.scalar(select(ImportJob).where(ImportJob.fingerprint == key))
     if existing is not None:
         return existing, http_status(existing)
@@ -75,7 +77,7 @@ async def accept_import(
             as_of=cutoff,
             print_delay_minutes=print_delay_minutes,
             timezone=timezone,
-            manifest={},
+            manifest={"observation_period": period.payload()} if period else {},
             trace_context=trace_context or None,
             created_at=now,
             updated_at=now,
@@ -94,6 +96,8 @@ async def accept_import(
     job_id = uuid4()
     try:
         manifest = storage.save_raw(job_id, sources)
+        if period is not None:
+            manifest["observation_period"] = period.payload()
     except (OSError, StorageError, ValueError) as exc:
         raise JobRejected(503, "Не удалось сохранить файлы загрузки.") from exc
 
@@ -132,11 +136,18 @@ async def accept_import(
 
 
 async def read_job(session: AsyncSession, job_id: UUID) -> ImportJob | None:
-    return await session.get(ImportJob, job_id)
+    return await session.scalar(select(ImportJob).where(ImportJob.id == job_id, _visible_job()))
+
+
+def _visible_job():
+    visible_batch = select(Batch.id).where(
+        Batch.id == ImportJob.batch_id, *visible_batch_conditions()
+    )
+    return or_(ImportJob.batch_id.is_(None), visible_batch.exists())
 
 
 async def list_jobs(session: AsyncSession, offset: int, limit: int) -> dict:
-    statement = select(ImportJob)
+    statement = select(ImportJob).where(_visible_job())
     items = list(
         await session.scalars(
             statement.order_by(ImportJob.created_at.desc(), ImportJob.id).offset(offset).limit(limit)

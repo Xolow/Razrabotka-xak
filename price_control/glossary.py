@@ -43,6 +43,7 @@ RISKS = {
 
 ISSUE_CODES = {
     "invalid_value": "Некорректное значение",
+    "outside_observation_period": "Вне периода наблюдения",
     "duplicate": "Точный дубль",
     "conflict": "Конфликт версий",
 }
@@ -53,6 +54,7 @@ ISSUE_MESSAGES = {
         "Нужна неотрицательная цена с точностью до копейки."
     ),
     "Expected a valid date and time": "Нужны корректные дата и время.",
+    "Date outside the observation period": "Дата вне периода наблюдения.",
     "Identical duplicate skipped": "Строка повторяет уже учтённую запись и пропущена.",
     "Conflicting records share an identity": "Для одного ключа найдены разные значения.",
 }

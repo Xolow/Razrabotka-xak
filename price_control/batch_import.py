@@ -27,7 +27,18 @@ from price_control.analysis import (
     _price_block_times,
     analyze,
 )
-from price_control.inputs import HEADERS, _date, _string, parse_part_files
+from price_control.inputs import HEADERS, Dataset, _date, _string, parse_part_files
+from price_control.observation import (
+    MAX_UNBOUNDED_DAYS,
+    ObservationPeriod,
+    make_period,
+    observation_bounds,
+    validate_observations,
+)
+from price_control.participant_data import (
+    participant_period_from_hashes,
+    resolve_participant_period,
+)
 from price_control.parts import AUDIT_PART, part_key
 from price_control.service import batch_statistics, write_part
 from price_control.settings import database_url
@@ -55,16 +66,29 @@ class _HashedCsvLines:
         self.size = 0
 
     def __iter__(self):
-        for raw in self.binary:
+        for line_number, raw in enumerate(self.binary):
             self.digest.update(raw)
             self.size += len(raw)
-            yield raw.decode("utf-8")
+            yield raw.decode("utf-8-sig" if line_number == 0 else "utf-8")
 
 
-MANIFEST_IMPORT_REVISION = 2
+MANIFEST_IMPORT_REVISION = 3
 
 
-def fingerprint_manifest(manifest: dict, timezone: str, as_of: str, delay: int) -> str:
+def fingerprint_manifest(
+    manifest: dict,
+    timezone: str,
+    as_of: str,
+    delay: int,
+    period: ObservationPeriod | None = None,
+) -> str:
+    if period is None:
+        try:
+            period = make_period(
+                manifest.get("observation_from"), manifest.get("observation_to")
+            )
+        except ValueError as exc:
+            raise ManifestError(str(exc)) from exc
     if as_of:
         parsed_as_of = datetime.fromisoformat(as_of)
         if parsed_as_of.utcoffset() is None:
@@ -79,6 +103,7 @@ def fingerprint_manifest(manifest: dict, timezone: str, as_of: str, delay: int) 
             "files": files,
             "timezone": timezone,
             "as_of": as_of,
+            "observation_period": period.payload() if period is not None else None,
             "print_delay_minutes": delay,
             "analysis_semantics_version": ANALYSIS_REVISION,
             "manifest_import_semantics_version": MANIFEST_IMPORT_REVISION,
@@ -120,6 +145,24 @@ def load_manifest(path: Path) -> tuple[dict, Path]:
     return manifest, path.parent
 
 
+def _manifest_period(
+    manifest: dict, by_part: dict[str, dict[str, dict]]
+) -> ObservationPeriod | None:
+    try:
+        requested = make_period(
+            manifest.get("observation_from"), manifest.get("observation_to")
+        )
+        known = None
+        if len(by_part) == 1:
+            only_part = next(iter(by_part.values()))
+            known = participant_period_from_hashes(
+                {kind: item["sha256"] for kind, item in only_part.items()}
+            )
+        return resolve_participant_period(requested, known)
+    except (TypeError, ValueError) as exc:
+        raise ManifestError(str(exc)) from exc
+
+
 def verify_files(manifest: dict, root: Path) -> dict[str, dict[str, dict]]:
     """Stream-verify files and build O(files) lookup by part and source kind."""
     by_part: dict[str, dict[str, dict]] = defaultdict(dict)
@@ -150,7 +193,11 @@ def group_parts(manifest: dict) -> list[str]:
 
 
 def complaint_marks(
-    manifest: dict, root: Path, *, needed_parts: set[str] | None = None
+    manifest: dict,
+    root: Path,
+    *,
+    needed_parts: set[str] | None = None,
+    period: ObservationPeriod | None = None,
 ) -> dict[str, dict[int, str]]:
     """Find cross-part duplicate/conflicting cases with bounded in-memory state.
 
@@ -176,7 +223,7 @@ def complaint_marks(
             )
             for item in files:
                 path = root / item["path"]
-                with path.open(encoding="utf-8", newline="") as handle:
+                with path.open(encoding="utf-8-sig", newline="") as handle:
                     reader = csv.reader(handle)
                     header = next(reader, None)
                     if header != list(HEADERS["complaints"]):
@@ -203,6 +250,8 @@ def complaint_marks(
                                 continue
                             complaint_time = _date(raw["complaint_time"], zone)
                         except (TypeError, ValueError, OverflowError):
+                            continue
+                        if period is not None and not period.contains(complaint_time, zone):
                             continue
                         payload = json.dumps(
                             [
@@ -285,20 +334,43 @@ def _implicit_manifest_cutoff(
     root: Path,
     by_part: dict[str, dict[str, dict]],
     parts: list[str],
+    *,
+    as_of: datetime | None = None,
+    period: ObservationPeriod | None = None,
 ) -> tuple[datetime, dict[str, dict[int, str]]]:
-    """Resolve the same latest accepted event as ordinary `analyze(as_of=None)`."""
-    marks = complaint_marks(manifest, root)
+    """Resolve the cutoff and validate an unbounded cross-part observation span."""
+    # A single part can deduplicate in the ordinary parser and retain identical diagnostics.
+    marks = complaint_marks(manifest, root, period=period) if len(parts) > 1 else {}
     latest: datetime | None = None
+    first_day = last_day = None
+    timezone = manifest.get("timezone") or "Europe/Moscow"
+    zone = ZoneInfo(timezone)
     for part in parts:
         dataset = parse_part_files(
             _part_files(by_part, root, part),
-            manifest.get("timezone") or "Europe/Moscow",
+            timezone,
             part_id=part,
             complaint_marks=marks.get(part) or None,
+            period=period,
         )
         _check_partition(dataset, part, manifest)
+        validate_observations(dataset, timezone, as_of=as_of, period=period)
+        if period is None:
+            part_first, part_last = observation_bounds(dataset, zone)
+            if part_first is not None:
+                first_day = part_first if first_day is None else min(first_day, part_first)
+                last_day = part_last if last_day is None else max(last_day, part_last)
+                if (last_day - first_day).days >= MAX_UNBOUNDED_DAYS:
+                    raise ManifestError(
+                        "Наблюдения охватывают более 366 календарных дней. "
+                        "Укажите начало и конец периода наблюдения."
+                    )
         observed = _last_observation(dataset, _price_block_times(dataset))
         latest = observed if latest is None or observed > latest else latest
+    if period is not None and as_of is None:
+        latest = period.cutoff(zone)
+    elif as_of is not None:
+        latest = as_of.astimezone(UTC)
     return latest or datetime(1970, 1, 1, tzinfo=UTC), marks
 
 
@@ -313,15 +385,22 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
     by_part = verify_files(manifest, root)
     all_parts = group_parts(manifest)
     timezone = manifest.get("timezone") or "Europe/Moscow"
+    period = _manifest_period(manifest, by_part)
     delay = _manifest_print_delay(manifest)
     as_of_text = manifest.get("as_of") or ""
     requested_cutoff = datetime.fromisoformat(as_of_text) if as_of_text else None
     if requested_cutoff is not None and requested_cutoff.utcoffset() is None:
         raise ManifestError("as_of в манифесте должен содержать смещение часового пояса")
+    try:
+        validate_observations(
+            Dataset(), timezone, as_of=requested_cutoff, period=period
+        )
+    except ValueError as exc:
+        raise ManifestError(str(exc)) from exc
     # Fingerprint the requested snapshot. For an implicit cutoff, reuse the
     # first attempt's persisted Batch.as_of so identical manifests stay
     # idempotent and interrupted imports resume at exactly the same instant.
-    key = fingerprint_manifest(manifest, timezone, as_of_text, delay)
+    key = fingerprint_manifest(manifest, timezone, as_of_text, delay, period)
     engine = Database(database or test_database_url())
     try:
         existing_job = None
@@ -339,10 +418,21 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 existing_batch = await session.get(Batch, existing_job.batch_id)
                 persisted_cutoff = existing_batch.as_of if existing_batch is not None else None
         precomputed_marks = None
-        if requested_cutoff is None and persisted_cutoff is None:
+        needs_prepass = period is None and (
+            (requested_cutoff is None and persisted_cutoff is None)
+            or (requested_cutoff is not None and len(all_parts) > 1)
+        )
+        if needs_prepass:
             effective_cutoff, precomputed_marks = _implicit_manifest_cutoff(
-                manifest, root, by_part, all_parts
+                manifest,
+                root,
+                by_part,
+                all_parts,
+                as_of=requested_cutoff,
+                period=period,
             )
+        elif period is not None and requested_cutoff is None and persisted_cutoff is None:
+            effective_cutoff = period.cutoff(ZoneInfo(timezone))
         else:
             effective_cutoff = _cutoff_for_attempt(requested_cutoff, persisted_cutoff)
         async with engine.sessions() as session:
@@ -370,7 +460,11 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                     fingerprint=key,
                     batch_id=batch.id,
                     status="running",
-                    manifest={"path": str(manifest_path), "part_metrics": {}},
+                    manifest={
+                        "path": str(manifest_path),
+                        "part_metrics": {},
+                        "observation_period": period.payload() if period is not None else None,
+                    },
                     created_at=now,
                     updated_at=now,
                 )
@@ -396,8 +490,10 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
         marks = (
             precomputed_marks
             if precomputed_marks is not None
-            else complaint_marks(manifest, root, needed_parts=pending_parts)
-            if pending_parts
+            else complaint_marks(
+                manifest, root, needed_parts=pending_parts, period=period
+            )
+            if pending_parts and len(all_parts) > 1
             else {}
         )
         for part in sorted(pending_parts):
@@ -413,6 +509,7 @@ async def import_manifest(manifest_path: Path, *, database: str | None = None) -
                 delay=delay,
                 cutoff=effective_cutoff,
                 marks=marks.get(part, {}),
+                period=period,
             )
         await _publish(engine, batch_id, job_id)
         return str(batch_id)
@@ -443,8 +540,18 @@ async def _import_part(engine: Database, **kwargs) -> None:
                 kwargs["timezone"],
                 part_id=kwargs["part"],
                 complaint_marks=kwargs["marks"] or None,
+                period=kwargs["period"],
             )
             _check_partition(dataset, kwargs["part"], kwargs["manifest"])
+            try:
+                validate_observations(
+                    dataset,
+                    kwargs["timezone"],
+                    as_of=kwargs["cutoff"],
+                    period=kwargs["period"],
+                )
+            except ValueError as exc:
+                raise ManifestError(str(exc)) from exc
             result = analyze(dataset, as_of=kwargs["cutoff"], print_delay_minutes=kwargs["delay"])
             await write_part(
                 session,
@@ -453,6 +560,7 @@ async def _import_part(engine: Database, **kwargs) -> None:
                 result,
                 batch.uploaded_at,
                 disjoint_pairs=kwargs["manifest"].get("partition_scheme") == "range-v1",
+                continuous_calendar=len(kwargs["by_part"]) > 1,
             )
             part_row.counts = {
                 **{kind: len(getattr(dataset, kind)) for kind in HEADERS},

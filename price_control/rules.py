@@ -11,7 +11,15 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .features import _bounds, decimal, parse_time, position_kind, priority_key, priority_reasons
+from .features import (
+    _bounds,
+    decimal,
+    parse_time,
+    position_kind,
+    priority_key,
+    priority_reasons,
+    reporting_days,
+)
 from .inputs import PriceBlockEvent
 
 DEFAULT_WINDOW_MINUTES = 60
@@ -42,7 +50,9 @@ QUALITY_RULE = (
     "пары магазин–товар, у которых в срезе есть хотя бы один ценовой источник. "
     "Срез дня — конец местного дня, но не позже общего среза загрузки. "
     "Если признаков несколько, первичный выбирается в порядке: некорректные данные, "
-    "конфликт версий, отсутствующая цена. Обращения рядом и в сумму покрытия не входят."
+    "конфликт версий, отсутствующая цена. Обращения рядом и в сумму покрытия не входят. "
+    "Если календарный диапазон превышает 366 дней, показываются только даты наблюдений "
+    "и дата среза."
 )
 
 
@@ -382,19 +392,38 @@ def quality_snapshot(
     timezone: str,
     as_of: datetime,
     part_id: str = "",
+    continuous_calendar: bool = False,
 ) -> list[dict]:
-    """Measured store-day cells. Days without observations are omitted."""
+    """Measured store-day cells. Days without observations are omitted.
+
+    Sharded imports can preserve their historical dense per-part snapshots. A
+    whole-file import uses the shared sparse calendar for spans over 366 days.
+    """
     zone = ZoneInfo(timezone)
     cutoff_limit = parse_time(as_of)
     blocks = _quality_blocks(invalid_pairs, conflict_pairs, block_times, price_blocks)
     grouped, moments = _index_prices(labels, cash_rows, complaints, blocks, cutoff_limit)
     if not moments:
         return []
-    first = min(moments).astimezone(zone).date()
-    last = cutoff_limit.astimezone(zone).date()
+    reporting_moments = [
+        moment
+        for row in complaints
+        if (moment := parse_time(_attr(row, "complaint_time"))) is not None and moment <= cutoff_limit
+    ]
+    reporting_moments.extend(moments)
+    if continuous_calendar:
+        first = min(moments).astimezone(zone).date()
+        last = cutoff_limit.astimezone(zone).date()
+        days = [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
+    else:
+        days = reporting_days(
+            reporting_moments,
+            timezone=timezone,
+            as_of=cutoff_limit,
+            first_observed=min(moments),
+        )
     cells = []
-    day = first
-    while day <= last:
+    for day in days:
         start, end = _bounds(day, zone)
         cutoff = min(cutoff_limit, end - timedelta(microseconds=1))
         if cutoff >= start:
@@ -405,7 +434,6 @@ def quality_snapshot(
                     by_store[pair[0]].append(item)
             for store_id, items in by_store.items():
                 cells.append(_cell(store_id, day, items))
-        day += timedelta(days=1)
     cells.sort(key=lambda item: (item["store_id"], item["day"]))
     return cells
 

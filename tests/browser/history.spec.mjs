@@ -23,6 +23,11 @@ async function setControlValue(locator, value) {
   }, value);
 }
 
+async function selectStore(page, store) {
+  await page.locator("#check-store + .custom-select .custom-select-trigger").click();
+  await page.getByRole("option", { name: store, exact: true }).click();
+}
+
 test("перемотка одной загрузки и карта инцидента", async ({ page }) => {
   test.setTimeout(180_000);
   const browserErrors = [];
@@ -67,7 +72,7 @@ test("перемотка одной загрузки и карта инциде�
   });
 
   await nav(page, "checks").click();
-  await page.locator("#check-store").selectOption("103");
+  await selectStore(page, "103");
   await page.locator('#check-filters [name="product_id"]').fill("45002");
   const open = page.locator("#check-rows [data-check-id]").first();
   await expect(open).toBeVisible();
@@ -102,14 +107,14 @@ test("перемотка одной загрузки и карта инциде�
   await page.locator("#detail-close").click();
   await expect(dialog).toBeHidden();
 
-  await page.locator("#check-store").selectOption("101");
+  await selectStore(page, "101");
   await page.locator("#check-rows [data-check-id]").first().click();
   await page.getByRole("menuitem", { name: "Открыть" }).click();
   await expect(dialog.locator("#detail-title")).toContainText("101");
   await page.locator("#detail-close").click();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("#check-store").selectOption("103");
+  await selectStore(page, "103");
   await page.locator("#check-rows [data-check-id]").first().click();
   await page.getByRole("menuitem", { name: "Открыть" }).click();
   await dialog.getByRole("button", { name: "Смотреть историю" }).click();
@@ -174,8 +179,13 @@ test("перемотка одной загрузки и карта инциде�
     await expect(map.locator('[data-store="S005"]')).toContainText(/подтверждена [1-9]/);
   }
   await page.locator("#detail-close").click();
-  await setControlValue(page.locator("#incident-from"), "2026-02-01");
-  await setControlValue(page.locator("#incident-to"), "2026-02-01");
+  const from = page.locator("#incident-from");
+  await expect(from).toHaveAttribute("max", "2026-01-12");
+  await from.locator("..").locator(".date-field-trigger").click();
+  const picker = page.getByRole("dialog", { name: "Выбор даты", exact: true });
+  await expect(picker.getByRole("button", { name: /^13 января 2026/ })).toBeDisabled();
+  await picker.getByRole("button", { name: /^5 января 2026/ }).click();
+  await setControlValue(page.locator("#incident-to"), "2026-01-05");
   await page.locator("#incident-form button[type=submit]").click();
   await expect(page.locator("#incident-result")).toContainText(/не найден/i);
   await page.getByRole("button", { name: "К списку групп" }).click();

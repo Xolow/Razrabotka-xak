@@ -5,26 +5,27 @@ from io import BytesIO, StringIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openpyxl import Workbook
-from sqlalchemy import String, cast, or_, select
+from openpyxl.cell import Cell
+from sqlalchemy import select
 
 from .glossary import issue_code_text, issue_message, reason_text, risk_text, status_text
 from .schemas import CheckResult, ImportIssueResult, Summary
+from .service import check_day_conditions
 from .storage import Check
 
 
 def append(sheet, values) -> None:
-    prepared = (
-        value.isoformat()
-        if isinstance(value, datetime)
-        else format(value, "f")
-        if isinstance(value, Decimal)
-        else value
-        for value in values
-    )
-    sheet.append(list(prepared))
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value, str):
-            cell.data_type = "s"
+    prepared = []
+    for value in values:
+        if isinstance(value, datetime):
+            value = value.isoformat()
+        elif isinstance(value, Decimal):
+            value = format(value, "f")
+        if isinstance(value, str):
+            value = Cell(sheet, value=value)
+            value.data_type = "s"
+        prepared.append(value)
+    sheet.append(prepared)
 
 
 def _local(value: datetime | None, timezone: str):
@@ -208,18 +209,9 @@ async def stream_checks(session, batch, **filters):
         statement = statement.where(Check.ended_at.is_(None))
     elif current is False:
         statement = statement.where(Check.ended_at.is_not(None))
-    day = filters.get("day")
-    if day:
-        from datetime import datetime, time, timedelta
-        from zoneinfo import ZoneInfo
-
-        zone = ZoneInfo(batch.timezone)
-        start = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), time.min, tzinfo=zone)
-        statement = statement.where(
-            Check.started_at < start + timedelta(days=1),
-            or_(Check.ended_at.is_(None), Check.ended_at > start),
-            cast(Check.reason_codes, String).contains("price_difference"),
-        )
+    day_bounds = filters.get("day_bounds")
+    if day_bounds is not None:
+        statement = statement.where(*check_day_conditions(*day_bounds))
     statement = statement.order_by(Check.store_id, Check.product_id, Check.started_at, Check.id)
     result = await session.stream(statement)
     async for row in result.scalars():

@@ -6,10 +6,6 @@
 !scripts/generate_data.py
 !scripts/profiles.py
 !scripts/large_profile.py
-!tests
-!tests/fixtures
-!tests/fixtures/case_min
-!tests/fixtures/case_min/*.csv
 !alembic.ini
 !alembic
 !alembic/**

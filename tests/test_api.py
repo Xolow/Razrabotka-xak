@@ -1,8 +1,9 @@
 import os
+from datetime import datetime
 from io import BytesIO
-from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -204,6 +205,19 @@ def test_timeline_priority_map_and_comparison(client):
     assert cell["count"] == 1
     listed = client.get(path + "/checks", params={"store_id": store, "day": "2026-04-01"}).json()
     assert any(row["id"] == item["id"] for row in listed["items"])
+    exported = client.get(path + "/export.csv", params={"store_id": store, "day": "2026-04-01"})
+    assert exported.status_code == 200
+    assert item["id"] in exported.text
+    for invalid_day in ("2026-02-30", "2026-04-02", "2099-12-31", "9999-12-31"):
+        for route, field in (
+            ("checks", "day"),
+            ("export.csv", "day"),
+            ("quality/pairs", "day"),
+            ("incidents", "date_from"),
+            ("incidents", "date_to"),
+        ):
+            invalid = client.get(path + f"/{route}", params={"store_id": store, field: invalid_day})
+            assert invalid.status_code == 422, (route, invalid_day, invalid.text)
 
     later = client.post("/api/v1/batches", files=files, data={"as_of": "2026-04-01T11:00:00Z"})
     assert later.status_code == 201, later.text
@@ -270,6 +284,59 @@ def test_async_import_matches_sync_batch(client):
     assert missing.status_code == 404
 
 
+def test_observation_period_applies_to_both_upload_paths(client):
+    store = "period-" + uuid4().hex
+    files = sample(store)
+    filename, content = files["labels"]
+    files["labels"] = (
+        filename,
+        content + f"{store},P3,90,regular,1900-01-01T08:00:00Z,,price_order\n".encode(),
+    )
+    filename, content = files["complaints"]
+    files["complaints"] = (
+        filename,
+        content + f"C2,{store},P1,2099-12-31T20:59:00Z,Тестовая дата\n".encode(),
+    )
+    data = {"observation_from": "2026-04-01", "observation_to": "2026-04-02"}
+
+    rejected = client.post("/api/v1/batches", files=files)
+    assert rejected.status_code == 422
+    assert "период наблюдения" in rejected.json()["detail"]
+    accepted = client.post("/api/v1/import-jobs", files=files)
+    assert accepted.status_code == 202
+    failed = wait_job(client, accepted.json()["job_id"])
+    assert failed["status"] == "failed"
+    assert "период наблюдения" in failed["error"]["message"]
+
+    created = client.post("/api/v1/import-jobs", files=files, data=data)
+    assert created.status_code == 202, created.text
+    job = wait_job(client, created.json()["job_id"])
+    assert job["status"] == "succeeded", job
+    replay = client.post("/api/v1/batches", files=files, data=data)
+    assert replay.status_code == 200, replay.text
+    batch = replay.json()
+    assert batch["id"] == job["batch_id"]
+    local_cutoff = datetime.fromisoformat(batch["as_of"]).astimezone(ZoneInfo(batch["timezone"]))
+    assert local_cutoff.isoformat().startswith("2026-04-02T23:59:59.999999")
+
+    path = f"/api/v1/batches/{batch['id']}"
+    issues = client.get(path + "/issues").json()["items"]
+    dates = {issue["field"] for issue in issues if issue["code"] == "outside_observation_period"}
+    assert dates == {"changed_at", "complaint_time"}
+    assert client.get(path + "/summary").json()["price_complaints"] == 1
+    for view in ("heatmap", "quality"):
+        assert client.get(path + f"/{view}").json()["days"] == ["2026-04-01", "2026-04-02"]
+    assert client.get(path + "/checks", params={"product_id": "P3"}).json()["total"] == 0
+
+    for route in ("/api/v1/batches", "/api/v1/import-jobs"):
+        for invalid in (
+            {"observation_from": "2026-04-01"},
+            {"observation_from": "2026-04-02", "observation_to": "2026-04-01"},
+            {**data, "as_of": "2099-12-31T20:59:00Z"},
+        ):
+            assert client.post(route, files=files, data=invalid).status_code == 422
+
+
 def test_async_import_rejects_bad_files_without_a_batch(client):
     files = sample("bad-" + uuid4().hex)
     files["labels"] = ("labels.txt", files["labels"][1])
@@ -289,15 +356,10 @@ def test_async_import_rejects_bad_files_without_a_batch(client):
     assert oversized.status_code == 413
 
 
-def test_replay_keeps_checks_and_incident_map_pages(client):
-    root = Path(__file__).parent / "fixtures" / "case_min"
+def test_replay_keeps_checks_and_incident_map_pages(client, replay_sources):
     created = client.post(
         "/api/v1/batches",
-        files={
-            "labels": ("labels.csv", (root / "labels.csv").read_bytes()),
-            "cash_prices": ("cash_prices.csv", (root / "cash_prices.csv").read_bytes()),
-            "complaints": ("complaints.csv", (root / "complaints.csv").read_bytes()),
-        },
+        files=replay_sources,
         data={"as_of": "2026-04-02T10:00:00+03:00", "print_delay_minutes": "120"},
     )
     assert created.status_code in (200, 201), created.text
@@ -373,6 +435,7 @@ def test_replay_keeps_checks_and_incident_map_pages(client):
     wave = next(item for item in page.json()["groups"] if item["price_list"] == "PL-MAP")
     token = quote(wave["id"], safe="")
     timeline_path = f"/api/v1/batches/{group_id}/incidents/{token}/timeline"
+    assert client.get(timeline_path, params={"date_to": "2099-12-31"}).status_code == 422
     first = client.get(timeline_path, params={"date_from": "2026-04-06", "date_to": "2026-04-06", "limit": 2})
     assert first.status_code == 200, first.text
     second = client.get(

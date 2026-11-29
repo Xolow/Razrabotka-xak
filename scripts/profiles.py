@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -44,44 +44,71 @@ def write_demo(output: Path, seed: int = 42) -> None:
 
 
 def write_case(output: Path, seed: int = 42) -> None:
-    """Copy the screenshot fixture. The seed is recorded and does not change the bytes."""
-    source = ROOT / "tests" / "fixtures" / "case_min"
+    """Export participant source bytes and report their actual parsed coverage."""
+    from zoneinfo import ZoneInfo
+
+    from price_control.inputs import parse_sources
+    from price_control.participant_data import (
+        PARTICIPANT_PERIOD,
+        participant_data_dir,
+        read_participant_sources,
+    )
+
+    sources = read_participant_sources(participant_data_dir())
+    period = PARTICIPANT_PERIOD
+    dataset = parse_sources(sources, timezone="Europe/Moscow", period=period)
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError("Каталог вывода не пуст; выберите новый пустой каталог")
     output.mkdir(parents=True, exist_ok=True)
     files = []
-    for name in HEADERS:
-        payload = (source / f"{name}.csv").read_bytes()
-        path = output / f"{name}.csv"
+    for kind in HEADERS:
+        filename, payload = sources[kind]
+        if Path(filename).name != filename:
+            raise ValueError("Имя входного файла должно быть именем файла без пути")
+        path = output / filename
         path.write_bytes(payload)
-        files.append(_file_record(path, name, part_id="", root=output))
-    _write_sidecar(
-        output,
-        profile="case",
-        seed=seed,
-        timezone="Europe/Moscow",
-        start="2026-04-01",
-        days=2,
-        stores=3,
-        products=4,
-        files=files,
-        extra={
-            "origin": "Синтетический пример кейса, без персональных данных.",
-            "control": {
-                "store_id": "103",
-                "product_id": "45002",
-                "label": "119.99",
-                "cash": "139.99",
-                "complaint_time": "2026-04-01T19:20:00+03:00",
-                "printed_at": "2026-04-02T10:00:00+03:00",
-                "difference": "20.00",
-            },
-        },
-    )
+        if hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(payload).digest():
+            raise ValueError(f"Ошибка копирования {filename}")
+        files.append(_file_record(path, kind, part_id="", root=output))
+    price_rows = [*dataset.labels, *dataset.cash_prices]
+    stores = {row.store_id for row in price_rows}
+    products = {row.product_id for row in price_rows}
+    zone = ZoneInfo("Europe/Moscow")
+    days = {row.changed_at.astimezone(zone).date() for row in dataset.labels}
+    days.update(row.active_from.astimezone(zone).date() for row in dataset.cash_prices)
+    manifest = {
+        "profile": "case", "profile_version": PROFILE_VERSION, "seed": seed,
+        "timezone": "Europe/Moscow", "start": min(days).isoformat() if days else None,
+        "days": len(days), "stores": len(stores), "products": len(products),
+        "observation_from": period.start.isoformat(), "observation_to": period.end.isoformat(),
+        "delimiter": ",", "encoding": "utf-8", "files": files,
+    }
+    report = {
+        "ok": True, "errors": [], "rows": {item["kind"]: item["rows"] for item in files},
+        "accepted_rows": {"labels": len(dataset.labels), "cash_prices": len(dataset.cash_prices),
+                          "complaints": len(dataset.complaints)},
+        "issues": dict(Counter(issue.code for issue in dataset.issues)),
+        "blocked_positions": len(dataset.blocked_positions), "stores": len(stores),
+        "observation_period": period.payload(),
+        "products_in_price_files": len(products), "observed_price_days": len(days),
+        "first_price_day": min(days).isoformat() if days else None,
+        "last_price_day": max(days).isoformat() if days else None,
+        "verified_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    expectations = {
+        "profile": "case",
+        "profile_version": PROFILE_VERSION,
+        "origin": "Исходные выгрузки участников; содержимое не изменено.",
+        "observation_period": period.payload(),
+    }
+    for name, value in (("manifest.json", manifest), ("report.json", report), ("expectations.json", expectations)):
+        (output / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _file_record(path: Path, kind: str, *, part_id: str, root: Path) -> dict:
     payload = path.read_bytes()
     rows = 0
-    with path.open(encoding="utf-8", newline="") as handle:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
         next(reader, None)
         for _row in reader:
@@ -109,7 +136,7 @@ def _write_sidecar(output, *, profile, seed, timezone, start, days, stores, prod
         "delimiter": ",",
         "encoding": "utf-8",
         "files": files,
-        **{key: value for key, value in extra.items() if key in {"buckets", "daily_update_percent", "as_of", "print_delay_minutes"}},
+        **{key: value for key, value in extra.items() if key in {"buckets", "daily_update_percent", "as_of", "print_delay_minutes", "observation_from", "observation_to"}},
     }
     expectations = {
         "profile": profile,

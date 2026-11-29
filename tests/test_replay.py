@@ -3,7 +3,6 @@
 from copy import deepcopy
 from datetime import datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -11,18 +10,9 @@ import pytest
 from price_control.inputs import parse_sources
 from price_control.replay import ReplayQueryError, parse_replay_moment, replay_slice
 
-ROOT = Path(__file__).parent / "fixtures"
 MOSCOW = ZoneInfo("Europe/Moscow")
 EVENING = datetime.fromisoformat("2026-04-01T21:00:00+03:00")
 MORNING = datetime.fromisoformat("2026-04-02T10:00:00+03:00")
-
-
-def _sources(folder: Path):
-    return {
-        "labels": ("labels.csv", (ROOT / "case_min" / "labels.csv").read_bytes()),
-        "cash_prices": ("cash_prices.csv", (folder / "cash_prices.csv").read_bytes()),
-        "complaints": ("complaints.csv", (ROOT / "case_min" / "complaints.csv").read_bytes()),
-    }
 
 
 def _stored(row) -> dict:
@@ -64,8 +54,8 @@ def _view(dataset, moment, blocks=None):
     )
 
 
-def test_case_pair_evening_and_morning_share_one_batch():
-    dataset = parse_sources(_sources(ROOT / "case_min"), "Europe/Moscow")
+def test_case_pair_evening_and_morning_share_one_batch(replay_sources):
+    dataset = parse_sources(replay_sources, "Europe/Moscow")
     evening = _view(dataset, EVENING)
     morning = _view(dataset, MORNING)
     assert evening["comparison_state"] == morning["comparison_state"] == "mismatch"
@@ -87,8 +77,8 @@ def test_case_pair_evening_and_morning_share_one_batch():
     assert evening["legacy_block_without_timestamp"] is False
 
 
-def test_same_instant_in_z_and_offset_matches():
-    dataset = parse_sources(_sources(ROOT / "case_min"), "Europe/Moscow")
+def test_same_instant_in_z_and_offset_matches(replay_sources):
+    dataset = parse_sources(replay_sources, "Europe/Moscow")
     zulu = _view(dataset, datetime.fromisoformat("2026-04-01T18:00:00Z"))
     offset = _view(dataset, EVENING)
     assert zulu == offset

@@ -412,7 +412,7 @@
                   </label>
                   <div class="form-row upload-meta">
                     <label class="field">
-                      Дата и время среза
+                      Дата и время среза (часовой пояс устройства)
                       <input type="hidden" name="as_of" data-date="datetime" />
                     </label>
                     <label class="field" for="print-delay">
@@ -426,6 +426,15 @@
                         max="10080"
                         inputmode="numeric"
                       />
+                    </label>
+                  </div>
+                  <p class="panel-copy">Период наблюдения (необязательно): обе даты включительно, в часовом поясе загрузки.</p>
+                  <div class="form-row">
+                    <label class="field">Начало периода
+                      <input type="date" name="observation_from" />
+                    </label>
+                    <label class="field">Конец периода
+                      <input type="date" name="observation_to" />
                     </label>
                   </div>
                   <button type="submit" class="button button-dark">
