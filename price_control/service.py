@@ -1299,8 +1299,6 @@ async def _quality_live(session, batch) -> dict:
 
 
 async def _quality_frame(session, batch, cells: dict, extra_stores: set) -> dict:
-    from zoneinfo import ZoneInfo
-
     moments = await session.execute(
         select(func.min(SourceRow.occurred_at), func.max(SourceRow.occurred_at)).where(
             SourceRow.batch_id == batch.id,

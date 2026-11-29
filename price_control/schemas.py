@@ -26,7 +26,7 @@ class BatchResult(Record):
     as_of: datetime
     timezone: str
     print_delay_minutes: int
-    counts: dict[str, int]
+    counts: dict[str, int | str]
 
 
 class ImportIssueResult(Record):

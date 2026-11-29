@@ -208,9 +208,9 @@ def main() -> None:
         write_large(
             args.output,
             seed=args.seed,
-            stores=args.stores or 50,
-            products=args.products or 1_000_000,
-            days=args.days or 30,
+            stores=args.stores or 15,
+            products=args.products or 300_000,
+            days=args.days or 20,
             start=start,
             daily_update_percent=args.daily_update_percent,
         )

@@ -1,4 +1,3 @@
-import mimetypes
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, time, timedelta
@@ -19,8 +18,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,9 +55,6 @@ from .settings import database_url as configured_database_url
 from .settings import storage_root, timezone_name
 from .storage import Batch, Check, Database, ImportIssue
 
-mimetypes.add_type("font/woff2", ".woff2")
-
-WEB_ROOT = Path(__file__).resolve().parent / "web"
 SOURCE_TYPES = Literal["labels", "cash_prices", "complaints"]
 Offset = Annotated[int, Query(ge=0)]
 Limit = Annotated[int, Query(ge=1, le=200)]
@@ -575,11 +570,6 @@ def create_app(database_url: str | None = None, timezone: str | None = None) -> 
     app.include_router(router)
     app.include_router(demo_router)
     instrument_app(app)
-    app.mount("/assets", StaticFiles(directory=WEB_ROOT), name="assets")
-
-    @app.get("/", include_in_schema=False)
-    async def root():
-        return FileResponse(WEB_ROOT / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/health/live", tags=["Сервис"])
     async def live():
