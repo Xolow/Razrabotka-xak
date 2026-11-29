@@ -205,9 +205,7 @@ def _episode_in_group(
         return False
     if period_start is not None and moment < period_start:
         return False
-    if period_end is not None and moment >= period_end:
-        return False
-    return True
+    return period_end is None or moment < period_end
 
 
 def compose_incident_timeline(
