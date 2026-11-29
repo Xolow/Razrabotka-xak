@@ -19,7 +19,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, or_, select, text
@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import service
 from .demo import router as demo_router
-from .export import workbook
+from .export import stream_checks, workbook
 from .files import Storage, storage_writable
 from .inputs import MAX_BYTES, InputError
 from .jobs import JobRejected, accept_import, job_result, list_jobs, read_job
@@ -42,9 +42,14 @@ from .schemas import (
     Heatmap,
     ImportIssueResult,
     ImportJobResult,
+    IncidentDetail,
+    IncidentPage,
     Page,
     PriorityCheck,
+    QualityDetail,
+    QualityMap,
     Risk,
+    ShiftPlan,
     StatusUpdate,
     Summary,
 )
@@ -73,7 +78,7 @@ batches = APIRouter(prefix="/batches", tags=["Загрузки"])
 
 async def get_batch(batch_id: UUID, session: Session) -> Batch:
     batch = await session.get(Batch, batch_id)
-    if batch is None:
+    if batch is None or not batch.published:
         raise HTTPException(404, "Загрузка не найдена")
     return batch
 
@@ -139,7 +144,7 @@ async def upload(
 
 @batches.get("", response_model=Page[BatchResult])
 async def list_batches(session: Session, offset: Offset = 0, limit: Limit = 50):
-    statement = select(Batch)
+    statement = select(Batch).where(Batch.published.is_(True))
     items = await session.scalars(
         statement.order_by(Batch.uploaded_at.desc(), Batch.id).offset(offset).limit(limit)
     )
@@ -239,17 +244,131 @@ async def heatmap(batch: BatchDependency, session: Session):
     return await service.risk_heatmap(session, batch)
 
 
+@batches.get("/{batch_id}/quality", response_model=QualityMap)
+async def quality_map(batch: BatchDependency, session: Session):
+    try:
+        return await service.quality_map(session, batch)
+    except service.DerivedMissing as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@batches.get("/{batch_id}/quality/pairs", response_model=QualityDetail)
+async def quality_pairs(
+    batch: BatchDependency,
+    session: Session,
+    store_id: Annotated[str, Query(min_length=1, max_length=255)],
+    day: Annotated[str, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")],
+    reason: Annotated[str | None, Query(max_length=32)] = None,
+    offset: Offset = 0,
+    limit: Limit = 50,
+):
+    try:
+        moment = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError as error:
+        raise HTTPException(422, "Укажите день в формате ГГГГ-ММ-ДД") from error
+    try:
+        return await service.quality_detail(
+            session,
+            batch,
+            store_id=store_id,
+            day=moment,
+            reason=reason,
+            offset=offset,
+            limit=limit,
+        )
+    except service.DerivedMissing as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@batches.get("/{batch_id}/shift-plan", response_model=ShiftPlan)
+async def shift(
+    batch: BatchDependency,
+    session: Session,
+    store_id: Annotated[str, Query(min_length=1, max_length=255)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+    offset: Offset = 0,
+):
+    return await service.shift_queue(session, batch, store_id, limit, offset)
+
+
+@batches.get("/{batch_id}/incidents", response_model=IncidentPage)
+async def incidents(
+    batch: BatchDependency,
+    session: Session,
+    store_id: Annotated[str | None, Query(max_length=255)] = None,
+    date_from: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    date_to: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    offset: Offset = 0,
+    limit: Limit = 20,
+):
+    start, end = _period(batch, date_from, date_to)
+    return await service.incident_page(
+        session,
+        batch,
+        store_id=store_id or None,
+        period_start=start,
+        period_end=end,
+        offset=offset,
+        limit=limit,
+    )
+
+
+@batches.get("/{batch_id}/incidents/{token}", response_model=IncidentDetail)
+async def incident(
+    batch: BatchDependency,
+    token: str,
+    session: Session,
+    date_from: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    date_to: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    offset: Offset = 0,
+    limit: Limit = 50,
+):
+    start, end = _period(batch, date_from, date_to)
+    try:
+        return await service.incident_detail(
+            session,
+            batch,
+            token,
+            period_start=start,
+            period_end=end,
+            offset=offset,
+            limit=limit,
+        )
+    except service.DerivedMissing as error:
+        raise HTTPException(404, str(error)) from error
+
+
+def _period(batch: Batch, date_from: str | None, date_to: str | None):
+    zone = ZoneInfo(batch.timezone)
+    start = None
+    end = None
+    if date_from:
+        start = datetime.combine(datetime.strptime(date_from, "%Y-%m-%d").date(), time.min, tzinfo=zone)
+        start = start.astimezone(UTC)
+    if date_to:
+        end = datetime.combine(datetime.strptime(date_to, "%Y-%m-%d").date(), time.min, tzinfo=zone)
+        end = (end + timedelta(days=1)).astimezone(UTC)
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(422, "Дата начала периода должна быть не позже даты окончания")
+    return start, end
+
+
 @router.get("/compare", response_model=CompareResult)
 async def compare(
     session: Session,
     previous_id: Annotated[UUID, Query(alias="previous")],
     current_id: Annotated[UUID, Query(alias="current")],
+    offset: Offset = 0,
+    limit: Limit = 100,
 ):
     previous = await session.get(Batch, previous_id)
     current = await session.get(Batch, current_id)
-    if previous is None or current is None:
+    if previous is None or not previous.published or current is None or not current.published:
         raise HTTPException(404, "Загрузка не найдена")
-    return await service.compare_batches(session, previous, current)
+    try:
+        return await service.compare_batches(session, previous, current, offset=offset, limit=limit)
+    except service.DerivedMissing as error:
+        raise HTTPException(409, str(error)) from error
 
 
 @batches.get("/{batch_id}/summary", response_model=Summary)
@@ -259,27 +378,72 @@ async def read_summary(batch: BatchDependency, session: Session):
 
 @batches.get("/{batch_id}/export.xlsx")
 async def export(batch: BatchDependency, session: Session) -> Response:
-    check_rows = list(
-        await session.scalars(
-            select(Check).where(Check.batch_id == batch.id).order_by(*service.ordered_checks())
+    compact = batch.counts.get("import_mode") == "manifest" or int(batch.counts.get("checks") or 0) > 20_000
+    issue_rows = []
+    if not compact:
+        issue_rows = list(
+            await session.scalars(
+                select(ImportIssue)
+                .where(ImportIssue.batch_id == batch.id)
+                .order_by(ImportIssue.source, ImportIssue.row_number, ImportIssue.id)
+            )
         )
-    )
-    issue_rows = await session.scalars(
-        select(ImportIssue)
-        .where(ImportIssue.batch_id == batch.id)
-        .order_by(ImportIssue.source, ImportIssue.row_number, ImportIssue.id)
-    )
-    report = service.summarize(batch, check_rows)
+        check_rows = list(
+            await session.scalars(
+                select(Check).where(Check.batch_id == batch.id).order_by(*service.ordered_checks())
+            )
+        )
+        report = service.summarize(batch, check_rows)
+        checks = [CheckResult.model_validate(row) for row in check_rows]
+    else:
+        report = await service.summary(session, batch)
+        checks = []
     content = await run_in_threadpool(
         workbook,
-        [CheckResult.model_validate(row) for row in check_rows],
+        checks,
         report,
         [ImportIssueResult.model_validate(row) for row in issue_rows],
+        batch.timezone,
+        compact,
     )
     return Response(
         content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="price-control.xlsx"'},
+    )
+
+
+@batches.get("/{batch_id}/export.csv")
+async def export_csv(
+    request: Request,
+    batch: BatchDependency,
+    store_id: Annotated[str | None, Query(max_length=255)] = None,
+    product_id: Annotated[str | None, Query(max_length=255)] = None,
+    risk: Risk | None = None,
+    status: CheckStatus | None = None,
+    current: bool | None = None,
+    day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+):
+    database = request.app.state.database
+
+    async def body():
+        async with database.sessions() as session:
+            async for chunk in stream_checks(
+                session,
+                batch,
+                store_id=store_id,
+                product_id=product_id,
+                risk=risk,
+                status=status,
+                current=current,
+                day=day,
+            ):
+                yield chunk
+
+    return StreamingResponse(
+        body(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="price-control.csv"'},
     )
 
 

@@ -37,6 +37,26 @@ const reasonNames = {
   complaint: "Обращение о цене",
   repeated_complaints: "Повторные обращения",
 };
+const labelTypeNames = {
+  regular: "Обычный",
+  promo: "Акционный",
+  promotion: "Акционный",
+  промо: "Акционный",
+  акция: "Акционный",
+  акционный: "Акционный",
+  акционная: "Акционный",
+};
+const directionNames = {
+  cash_higher: "Касса дороже ценника",
+  cash_lower: "Касса дешевле ценника",
+};
+const qualityNames = {
+  comparable: "Сопоставимые цены",
+  missing_price: "Нет одной из цен",
+  conflict: "Конфликт версий",
+  invalid: "Некорректные данные",
+  discrepancy: "Расхождение",
+};
 const sourceNames = {
   labels: "Ценники",
   cash_prices: "Кассовые цены",
@@ -97,6 +117,8 @@ const state = {
   mutating: false,
   day: null,
   priorityStore: "",
+  heatMode: "risk",
+  shiftStore: "",
 };
 
 function node(tag, text, classes) {
@@ -409,15 +431,21 @@ function renderBatchSelect() {
   batchSelect.disabled = options.length === 0;
   if (selected) batchSelect.value = selected.id;
 
-  const link = el("export-link");
-  if (selected) {
-    link.href = batchPath("/export.xlsx");
-    link.removeAttribute("aria-disabled");
-    link.removeAttribute("tabindex");
-  } else {
-    link.removeAttribute("href");
-    link.setAttribute("aria-disabled", "true");
-    link.tabIndex = -1;
+  for (const [id, suffix] of [
+    ["export-link", "/export.xlsx"],
+    ["export-csv", "/export.csv"],
+  ]) {
+    const link = el(id);
+    if (!link) continue;
+    if (selected) {
+      link.href = batchPath(suffix);
+      link.removeAttribute("aria-disabled");
+      link.removeAttribute("tabindex");
+    } else {
+      link.removeAttribute("href");
+      link.setAttribute("aria-disabled", "true");
+      link.tabIndex = -1;
+    }
   }
 }
 
@@ -448,7 +476,7 @@ function setView(view) {
 
 function setBatch(batch, { show } = {}) {
   if (detailDialog.open) closeDetail();
-  for (const key of ["summary", "checks", "issues", "priority", "heatmap", "compare"])
+  for (const key of ["summary", "checks", "issues", "priority", "heatmap", "compare", "shift", "incidents", "quality"])
     state.lookups.get(key)?.abort();
   for (const id of ["overview-metrics", "check-rows", "issue-rows"])
     el(id).removeAttribute("aria-busy");
@@ -608,6 +636,8 @@ async function loadSummary() {
     fillCompareSelects();
     loadPriority();
     loadHeatmap();
+    loadShift();
+    loadIncidents();
   } catch (error) {
     if (activeLookup("summary", controller)) {
       message("overview-empty", error.message);
@@ -750,6 +780,7 @@ async function loadIssues() {
       ...body.items.map((item) => {
         const row = node("tr");
         cell(row, sourceNames[item.source] ?? item.source);
+        cell(row, item.part_id || "—");
         cell(row, item.row_number || "—");
         cell(
           row,
@@ -883,7 +914,14 @@ function detailFields(container, entries) {
   container.append(list);
 }
 
+function labelTypeText(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const title = labelTypeNames[String(value).toLowerCase()];
+  return title ? `${title} (${value})` : String(value);
+}
+
 function sourceValue(field, value) {
+  if (field === "label_type") return labelTypeText(value);
   if (field === "price_label" || field === "cash_price") return money(value);
   if (
     ["changed_at", "printed_at", "active_from", "complaint_time"].includes(
@@ -1004,6 +1042,7 @@ function renderDetail(detail) {
   if (!title) section.prepend(node("h2", heading));
   detailFields(section, [
     ["Цена по данным о ценнике", money(detail.label_price)],
+    ["Тип ценника", labelTypeText(detail.label_type)],
     ["Касса", money(detail.cash_price)],
     ["Разница", money(detail.cash_minus_label, true)],
     ["Эпизод с", formatDate(detail.started_at)],
@@ -1110,6 +1149,8 @@ async function changeStatus(detail, status, note, form) {
         `Статус проверки обновлён: ${statusNames[body.status].toLowerCase()}.`,
       );
       loadSummary();
+      loadPriority();
+      loadShift();
       if (state.view === "checks") loadChecks({ preserve: true });
     }
   } catch (error) {
@@ -1343,6 +1384,16 @@ function attachPagination(prefix, offset, loader) {
   });
 }
 
+function fillStoreSelect(select, stores, previous, emptyLabel) {
+  if (!select) return "";
+  const options = [option("", emptyLabel)];
+  for (const store of stores) options.push(option(store.store_id, store.store_id));
+  select.replaceChildren(...options);
+  const chosen = stores.some((store) => store.store_id === previous) ? previous : "";
+  select.value = chosen;
+  return chosen;
+}
+
 function fillPriorityStores(stores) {
   const select = el("priority-store");
   if (!select) return;
@@ -1355,6 +1406,12 @@ function fillPriorityStores(stores) {
     : (stores[0]?.store_id ?? "");
   select.value = chosen;
   state.priorityStore = chosen;
+  fillStoreSelect(el("shift-store"), stores, state.shiftStore || chosen, "Выберите магазин");
+  fillStoreSelect(el("incident-store"), stores, el("incident-store")?.value || "", "Все магазины");
+  if (!state.shiftStore && chosen) {
+    state.shiftStore = chosen;
+    if (el("shift-store")) el("shift-store").value = chosen;
+  }
 }
 
 function renderPriority(item) {
@@ -1435,6 +1492,15 @@ function renderDayFilter() {
   banner.append(
     `День ${state.day}. В списке эпизоды с расхождением цен, которые действовали в этот день, в том числе начавшиеся раньше. `,
   );
+  if (state.heatStore) {
+    const incidents = button("Инциденты этого дня", "secondary");
+    incidents.addEventListener("click", () => {
+      setView("overview");
+      loadIncidents();
+      el("incident-result")?.scrollIntoView({ block: "nearest" });
+    });
+    banner.append(incidents);
+  }
   const clear = button("Сбросить день", "secondary");
   clear.addEventListener("click", () => {
     state.day = null;
@@ -1447,6 +1513,13 @@ function renderDayFilter() {
 function openHeatCell(storeId, day) {
   filterForm.reset();
   state.day = day;
+  state.heatStore = storeId;
+  const incidentStore = el("incident-store");
+  const incidentFrom = el("incident-from");
+  const incidentTo = el("incident-to");
+  if (incidentStore) incidentStore.value = storeId;
+  if (incidentFrom) incidentFrom.value = day;
+  if (incidentTo) incidentTo.value = day;
   state.checkOffset = 0;
   const store = el("check-store");
   if (![...store.options].some((item) => item.value === storeId))
@@ -1456,10 +1529,32 @@ function openHeatCell(storeId, day) {
   setView("checks");
 }
 
+function setHeatMode(mode) {
+  state.heatMode = mode;
+  el("heat-mode-risk")?.setAttribute("aria-pressed", mode === "risk" ? "true" : "false");
+  el("heat-mode-quality")?.setAttribute("aria-pressed", mode === "quality" ? "true" : "false");
+  const caption = el("heatmap-caption");
+  if (caption) {
+    caption.textContent =
+      mode === "quality"
+        ? "Покрытие наблюдаемых пар: две сопоставимые цены к числу пар хотя бы с одним ценовым источником."
+        : "Уникальные товары с расхождением цен по магазину и дню.";
+  }
+  const legend = el("heat-legend");
+  if (legend) legend.hidden = mode === "quality";
+  const rule = el("quality-rule");
+  if (rule) rule.hidden = mode !== "quality";
+  loadHeatmap();
+}
+
 function renderHeatmap(body) {
   const board = el("heatmap");
   const empty = el("heatmap-empty");
   board.replaceChildren();
+  if (body.mode === "quality") {
+    renderQualityMap(body);
+    return;
+  }
   if (!body.days.length || !body.rows.length) {
     empty.hidden = false;
     empty.textContent = "Для этой загрузки нет дней с наблюдениями.";
@@ -1527,7 +1622,8 @@ async function loadHeatmap() {
   empty.textContent = "Загружаем карту…";
   const controller = startLookup("heatmap");
   try {
-    const { body } = await request(batchPath("/heatmap"), { signal: controller.signal });
+    const path = state.heatMode === "quality" ? "/quality" : "/heatmap";
+    const { body } = await request(batchPath(path), { signal: controller.signal });
     if (!activeLookup("heatmap", controller)) return;
     renderHeatmap(body);
   } catch (error) {
@@ -1591,7 +1687,11 @@ function renderCompare(body) {
   for (const key of ["appeared", "repeating", "aligned", "insufficient"]) {
     const items = body[key] ?? [];
     const section = node("section", undefined, "compare-group");
-    section.append(node("h3", `${compareNames[key]} · ${integer.format(items.length)}`));
+    const total = body[`${key}_total`] ?? items.length;
+    section.append(node("h3", `${compareNames[key]} · ${integer.format(total)}`));
+    if (total > items.length) {
+      section.append(node("p", `Показаны первые ${integer.format(items.length)}.`, "muted"));
+    }
     if (!items.length) {
       section.append(node("p", "Нет позиций в этой группе.", "muted"));
     } else {
@@ -1662,6 +1762,295 @@ function renderTimeline(detail) {
   }
   section.append(list);
   return section;
+}
+
+function renderQualityMap(body) {
+  const board = el("heatmap");
+  const empty = el("heatmap-empty");
+  const rule = el("quality-rule");
+  if (rule) {
+    rule.hidden = false;
+    rule.textContent = body.rule || "";
+  }
+  if (!body.days.length || !body.rows.length) {
+    empty.hidden = false;
+    empty.textContent = "Для этой загрузки нет ценовых наблюдений.";
+    return;
+  }
+  empty.hidden = true;
+  const table = node("table", undefined, "heat-table");
+  const head = node("tr");
+  head.append(node("th", "Магазин"));
+  for (const day of body.days) {
+    const heading = node("th", day.slice(8) + "." + day.slice(5, 7));
+    heading.title = day;
+    head.append(heading);
+  }
+  const thead = node("thead");
+  thead.append(head);
+  const tbody = node("tbody");
+  for (const row of body.rows) {
+    const line = node("tr");
+    const store = node("th", row.store_id);
+    store.scope = "row";
+    line.append(store);
+    for (const cell of row.cells) {
+      const holder = node("td");
+      const control = node("button", undefined, "heat-cell heat-cell--quality");
+      control.type = "button";
+      if (cell.state === "no_data") {
+        control.textContent = "—";
+        control.classList.add("heat-cell--empty");
+        control.setAttribute(
+          "aria-label",
+          `Магазин ${row.store_id}, ${cell.day}: нет данных`,
+        );
+      } else {
+        const percent = cell.coverage === null ? "—" : `${Math.round(cell.coverage * 100)}%`;
+        control.append(node("span", `${cell.comparable}/${cell.observed}`), node("small", percent));
+        control.classList.add(cell.discrepancies ? "heat-cell--mid" : "heat-cell--zero");
+        control.setAttribute(
+          "aria-label",
+          `Магазин ${row.store_id}, ${cell.day}: покрытие ${cell.comparable} из ${cell.observed}, ${percent}, расхождений ${cell.discrepancies}`,
+        );
+      }
+      control.addEventListener("click", () => openQualityCell(row.store_id, cell));
+      holder.append(control);
+      line.append(holder);
+    }
+    tbody.append(line);
+  }
+  table.append(thead, tbody);
+  board.append(table);
+}
+
+function openQualityCell(storeId, cell) {
+  const panel = el("quality-detail");
+  if (!panel) return;
+  if (cell.state === "no_data") {
+    panel.hidden = false;
+    panel.replaceChildren(
+      node("h3", `${storeId} · ${cell.day}`),
+      node("p", "Нет данных: в этом срезе у магазина нет ценовых наблюдений. Это не нулевое покрытие."),
+    );
+    return;
+  }
+  panel.hidden = false;
+  panel.replaceChildren(node("p", "Загружаем пары…", "empty-state"));
+  const controller = startLookup("quality");
+  const query = new URLSearchParams({ store_id: storeId, day: cell.day });
+  request(batchPath(`/quality/pairs?${query}`), { signal: controller.signal })
+    .then(({ body }) => {
+      if (!activeLookup("quality", controller)) return;
+      renderQualityDetail(body, cell);
+    })
+    .catch((error) => {
+      if (error.name === "AbortError" || !activeLookup("quality", controller)) return;
+      panel.replaceChildren(node("p", error.message, "inline-error"));
+    });
+}
+
+function renderQualityDetail(body, cell) {
+  const panel = el("quality-detail");
+  panel.hidden = false;
+  const heading = node(
+    "h3",
+    `${body.store_id} · ${body.day}: ${cell.comparable} из ${cell.observed}, расхождений ${cell.discrepancies}`,
+  );
+  const reasons = node("div", undefined, "quality-reasons");
+  for (const [key, label] of Object.entries(qualityNames)) {
+    const count = key === "discrepancy" ? cell.discrepancies : cell[key];
+    if (count === undefined || count === null) continue;
+    const link = button(`${label}: ${count}`, "secondary");
+    link.addEventListener("click", () => {
+      const query = new URLSearchParams({
+        store_id: body.store_id,
+        day: body.day,
+        reason: key,
+      });
+      request(batchPath(`/quality/pairs?${query}`)).then(({ body: filtered }) =>
+        renderQualityDetail({ ...filtered, store_id: body.store_id, day: body.day }, cell),
+      );
+    });
+    reasons.append(link);
+  }
+  const list = node("ul", undefined, "compare-list");
+  if (!body.items.length) list.append(node("li", "В этой выборке нет пар."));
+  for (const item of body.items) {
+    const row = node("li");
+    row.append(node("strong", `${item.product_id}`));
+    const names = item.reasons.map((reason) => qualityNames[reason] || reason).join(", ");
+    row.append(
+      node(
+        "p",
+        `${qualityNames[item.primary] || item.primary}. ${names}. Ценник, строка ${item.label_row ?? "—"}; касса, строка ${item.cash_row ?? "—"}${item.part_id ? `, часть ${item.part_id}` : ""}.`,
+      ),
+    );
+    list.append(row);
+  }
+  const note = node(
+    "p",
+    body.total > body.items.length
+      ? `Показаны ${body.items.length} из ${body.total}.`
+      : `Пар в выборке: ${body.total}.`,
+    "muted",
+  );
+  panel.replaceChildren(heading, reasons, note, list);
+}
+
+async function loadShift() {
+  const list = el("shift-list");
+  const empty = el("shift-empty");
+  const note = el("shift-note");
+  if (!list || !empty) return;
+  list.replaceChildren();
+  if (note) note.hidden = true;
+  const storeId = el("shift-store")?.value || state.shiftStore;
+  if (!state.batch || !storeId) {
+    empty.hidden = false;
+    empty.textContent = "Выберите магазин и составьте план.";
+    return;
+  }
+  empty.hidden = false;
+  empty.textContent = "Собираем план…";
+  const limit = Math.min(100, Math.max(1, Number(el("shift-limit")?.value || 10)));
+  const controller = startLookup("shift");
+  try {
+    const query = new URLSearchParams({ store_id: storeId, limit: String(limit) });
+    const { body } = await request(batchPath(`/shift-plan?${query}`), { signal: controller.signal });
+    if (!activeLookup("shift", controller)) return;
+    if (el("shift-rule")) el("shift-rule").textContent = body.rule;
+    if (note) {
+      note.hidden = false;
+      note.textContent = body.note
+        ? body.note
+        : `В плане ${body.items.length} из ${body.available} подходящих позиций.`;
+    }
+    if (!body.items.length) {
+      empty.hidden = false;
+      empty.textContent = body.note || "Нет подходящих проверок.";
+      return;
+    }
+    empty.hidden = true;
+    list.replaceChildren(...body.items.map((item) => renderPriority(item)));
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (activeLookup("shift", controller)) {
+      empty.hidden = false;
+      empty.textContent = error.message;
+      const retry = button("Повторить", "secondary");
+      retry.addEventListener("click", () => loadShift());
+      empty.append(document.createTextNode(" "), retry);
+    }
+  }
+}
+
+function incidentMessage(body) {
+  if (body.availability === "insufficient") {
+    return "Недостаточно данных: в выбранном периоде нет расхождений с известным прайс-листом и временем кассовой цены.";
+  }
+  if (body.availability === "empty") {
+    return "По этому фильтру групп нет. Правило не объединило расхождения.";
+  }
+  return "";
+}
+
+async function loadIncidents() {
+  const result = el("incident-result");
+  if (!result) return;
+  if (!state.batch) {
+    result.replaceChildren(node("p", "Выберите загрузку.", "empty-state"));
+    return;
+  }
+  result.replaceChildren(node("p", "Ищем группы…", "empty-state"));
+  const query = new URLSearchParams();
+  const storeId = el("incident-store")?.value;
+  const dateFrom = el("incident-from")?.value;
+  const dateTo = el("incident-to")?.value;
+  if (storeId) query.set("store_id", storeId);
+  if (dateFrom) query.set("date_from", dateFrom);
+  if (dateTo) query.set("date_to", dateTo);
+  const controller = startLookup("incidents");
+  try {
+    const { body } = await request(batchPath(`/incidents?${query}`), { signal: controller.signal });
+    if (!activeLookup("incidents", controller)) return;
+    renderIncidents(body, query);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (activeLookup("incidents", controller)) {
+      const retry = button("Повторить", "secondary");
+      retry.addEventListener("click", () => loadIncidents());
+      result.replaceChildren(node("p", error.message, "inline-error"), retry);
+    }
+  }
+}
+
+function renderIncidents(body, query) {
+  const result = el("incident-result");
+  const rule = el("incident-rule");
+  if (rule) rule.textContent = body.rule;
+  const message = incidentMessage(body);
+  if (message) {
+    result.replaceChildren(node("p", message, "empty-state"));
+    return;
+  }
+  const list = node("div", undefined, "incident-list");
+  for (const group of body.groups) {
+    const card = node("article", undefined, "panel incident-card");
+    card.append(node("h3", group.title));
+    card.append(
+      node(
+        "p",
+        `${group.price_list} · ${directionNames[group.direction] || group.direction} · магазинов ${group.stores}, позиций ${group.positions}`,
+      ),
+    );
+    card.append(node("p", group.recommendation, "muted"));
+    const open = button("Открыть группу", "secondary");
+    open.addEventListener("click", () => openIncident(group.id, query));
+    card.append(open);
+    list.append(card);
+  }
+  const count = node("p", `Групп: ${body.total}.`, "muted");
+  result.replaceChildren(count, list);
+}
+
+async function openIncident(id, query) {
+  const result = el("incident-result");
+  const controller = startLookup("incidents");
+  try {
+    const { body } = await request(batchPath(`/incidents/${encodeURIComponent(id)}?${query}`), {
+      signal: controller.signal,
+    });
+    if (!activeLookup("incidents", controller)) return;
+    const card = node("article", undefined, "panel incident-card");
+    card.append(node("h3", body.title));
+    card.append(
+      node(
+        "p",
+        `Прайс-лист ${body.price_list}. ${directionNames[body.direction] || body.direction}. Магазинов ${body.stores}, позиций ${body.positions}.`,
+      ),
+    );
+    card.append(node("p", body.recommendation));
+    const list = node("ul", undefined, "compare-list");
+    for (const item of body.items) {
+      const row = node("li");
+      row.append(node("strong", `${item.store_id} · ${item.product_id}`));
+      row.append(node("p", `${money(item.label_price)} → касса ${money(item.cash_price)}`));
+      const open = button("Открыть проверку", "ghost");
+      open.addEventListener("click", () => {
+        state.detailTrigger = open;
+        openDetail(item.id);
+      });
+      row.append(open);
+      list.append(row);
+    }
+    const back = button("К списку групп", "secondary");
+    back.addEventListener("click", () => loadIncidents());
+    result.replaceChildren(card, node("p", `Проверок в группе: ${body.total}.`, "muted"), list, back);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    result.replaceChildren(node("p", error.message, "inline-error"));
+  }
 }
 
 function bindActions() {
@@ -1741,7 +2130,20 @@ function bindActions() {
   });
   el("priority-store")?.addEventListener("change", () => {
     state.priorityStore = el("priority-store").value;
+    const shiftStore = el("shift-store");
+    if (shiftStore && !state.shiftStore) shiftStore.value = state.priorityStore;
     loadPriority();
+  });
+  el("heat-mode-risk")?.addEventListener("click", () => setHeatMode("risk"));
+  el("heat-mode-quality")?.addEventListener("click", () => setHeatMode("quality"));
+  el("shift-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    state.shiftStore = el("shift-store").value;
+    loadShift();
+  });
+  el("incident-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    loadIncidents();
   });
   el("compare-form")?.addEventListener("submit", runCompare);
   el("job-retry")?.addEventListener("click", () => {

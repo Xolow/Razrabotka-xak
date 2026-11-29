@@ -21,3 +21,4 @@ __pycache__/
 /web/.next/
 /test-results/
 /playwright-report/
+/artifacts/

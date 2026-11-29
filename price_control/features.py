@@ -10,6 +10,8 @@ from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from .glossary import label_type_text
+
 MISSING = frozenset({"source_conflict", "label_missing", "cash_price_missing"})
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 
@@ -138,7 +140,8 @@ def build_timeline(labels, cash_rows, complaints, *, as_of: datetime, print_dela
                 changed,
                 "label_change",
                 "Изменение цены ценника",
-                f"Цена по данным о ценнике {rubles(price)}. Тип: {row.get('label_type') or '—'}. Источник: {row.get('source') or '—'}.",
+                f"Цена по данным о ценнике {rubles(price)}. "
+                f"Тип: {label_type_text(row.get('label_type'))}. Источник: {row.get('source') or '—'}.",
             )
         )
         printed = parse_time(row.get("printed_at"))

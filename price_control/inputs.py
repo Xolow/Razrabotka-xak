@@ -58,6 +58,7 @@ class Issue:
     field: str
     code: str
     message: str
+    part_id: str = ""
 
 
 @dataclass
@@ -67,6 +68,10 @@ class Dataset:
     complaints: list[ComplaintRow] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
     blocked_positions: set[tuple[str, str]] = field(default_factory=set)
+    blocked_invalid: set[tuple[str, str]] = field(default_factory=set)
+    blocked_conflict: set[tuple[str, str]] = field(default_factory=set)
+    block_times: dict[tuple[str, str], list[datetime]] = field(default_factory=dict)
+    part_id: str = ""
 
 
 HEADERS = {
@@ -188,95 +193,189 @@ def _date(value, tz):
 
 
 def parse_sources(
-    sources: Mapping[str, tuple[str, bytes]], timezone: str = "Europe/Moscow"
+    sources: Mapping[str, tuple[str, bytes]],
+    timezone: str = "Europe/Moscow",
+    *,
+    part_id: str = "",
+    complaint_marks: Mapping[int, str] | None = None,
 ) -> Dataset:
     if set(sources) != set(HEADERS):
+        raise InputError("Exactly labels, cash_prices and complaints sources are required")
+    tables = {}
+    for name in HEADERS:
+        filename, content = sources[name]
+        tables[name] = _rows(filename, content)
+    return parse_tables(
+        tables,
+        timezone,
+        part_id=part_id,
+        complaint_marks=complaint_marks,
+    )
+
+
+def parse_tables(
+    tables: Mapping[str, list[tuple[int, list]]],
+    timezone: str = "Europe/Moscow",
+    *,
+    part_id: str = "",
+    complaint_marks: Mapping[int, str] | None = None,
+) -> Dataset:
+    """Validate already split rows. `tables` maps a source name to `(line, cells)`."""
+    if set(tables) != set(HEADERS):
         raise InputError("Exactly labels, cash_prices and complaints sources are required")
     try:
         tz = ZoneInfo(timezone)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise InputError(f"Unknown timezone: {timezone}") from exc
-    dataset = Dataset()
+    dataset = Dataset(part_id=part_id)
     for name, headers in HEADERS.items():
-        filename, content = sources[name]
-        rows = _rows(filename, content)
-        nonempty = [(number, row) for number, row in rows if any(_string(v) for v in row)]
-        if not nonempty:
-            raise InputError(f"{name}: missing headers")
-        _, header = nonempty[0]
-        names = [_string(v) for v in header]
-        if len(names) != len(set(names)) or not set(headers).issubset(names):
-            raise InputError(f"{name}: missing or duplicate required headers")
-        indexes = {key: names.index(key) for key in headers}
-        seen = {}
-        conflicting_cases = set()
-        for number, values in nonempty[1:]:
-            raw = {
-                key: values[index] if index < len(values) else None
-                for key, index in indexes.items()
-            }
-            pair = (_string(raw.get("store_id")), _string(raw.get("product_id")))
-            parsed = {}
-            invalid = False
-            for key in headers:
-                value = raw[key]
-                try:
-                    if key == "printed_at" and not _string(value):
-                        parsed[key] = None
-                    elif not _string(value):
-                        raise ValueError("Required value is missing")
-                    elif key in ("price_label", "cash_price"):
-                        parsed[key] = _money(value)
-                    elif key in ("changed_at", "printed_at", "active_from", "complaint_time"):
-                        parsed[key] = _date(value, tz)
-                    else:
-                        cleaned = _string(value)
-                        maximum = 32767 if key == "text" else 128 if key == "label_type" else 255
-                        if "\x00" in cleaned or len(cleaned) > maximum:
-                            raise ValueError(
-                                f"Expected text up to {maximum} characters without NUL"
-                            )
-                        parsed[key] = cleaned
-                except (ValueError, OverflowError) as exc:
-                    dataset.issues.append(Issue(name, number, key, "invalid_value", str(exc)))
-                    if key == "printed_at":
-                        parsed[key] = None
-                    else:
-                        invalid = True
-            if invalid:
-                if name != "complaints" and all(
-                    part and len(part) <= 255 and "\x00" not in part for part in pair
-                ):
-                    dataset.blocked_positions.add(pair)
-                continue
-            cls = {"labels": LabelRow, "cash_prices": CashRow, "complaints": ComplaintRow}[name]
-            row = cls(**parsed, row_number=number)
-            identity = (
-                (pair, parsed["changed_at"])
-                if name == "labels"
-                else (pair, parsed["active_from"])
-                if name == "cash_prices"
-                else parsed["case_id"]
-            )
-            payload = tuple(parsed[key] for key in headers)
-            if identity in seen:
-                if payload == seen[identity]:
-                    dataset.issues.append(
-                        Issue(name, number, "", "duplicate", "Identical duplicate skipped")
-                    )
-                else:
-                    dataset.issues.append(
-                        Issue(name, number, "", "conflict", "Conflicting records share an identity")
-                    )
-                    if name != "complaints":
-                        dataset.blocked_positions.add(pair)
-                    else:
-                        conflicting_cases.add(parsed["case_id"])
-                continue
-            seen[identity] = payload
-            getattr(dataset, name).append(row)
-        if conflicting_cases:
-            dataset.complaints = [
-                row for row in dataset.complaints if row.case_id not in conflicting_cases
-            ]
+        _ingest(dataset, name, headers, tables[name], tz, complaint_marks)
     return dataset
+
+
+def parse_part_files(
+    files: Mapping[str, Path],
+    timezone: str = "Europe/Moscow",
+    *,
+    part_id: str = "",
+    complaint_marks: Mapping[int, str] | None = None,
+) -> Dataset:
+    """Read one manifest part from CSV paths. Browser size limits do not apply."""
+    tables = {name: _csv_table(files[name]) for name in HEADERS}
+    return parse_tables(
+        tables,
+        timezone,
+        part_id=part_id,
+        complaint_marks=complaint_marks,
+    )
+
+
+def _csv_table(path: Path) -> list[tuple[int, list]]:
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            reader = csv.reader(handle, delimiter=",", strict=True)
+            rows = []
+            for row in reader:
+                if len(row) > MAX_COLUMNS:
+                    raise InputError(f"{path.name}: row or column limit exceeded")
+                rows.append((reader.line_num, row))
+            return rows
+    except InputError:
+        raise
+    except (UnicodeDecodeError, csv.Error, OSError) as exc:
+        raise InputError(f"{path.name}: invalid UTF-8 CSV: {exc}") from exc
+
+
+def _known_pair(pair) -> bool:
+    return all(part and len(part) <= 255 and "\x00" not in part for part in pair)
+
+
+def _remember_block(dataset: Dataset, pair, moment: datetime | None) -> None:
+    if moment is not None:
+        dataset.block_times.setdefault(pair, []).append(moment)
+
+
+def _ingest(dataset, name, headers, rows, tz, complaint_marks) -> None:
+    nonempty = [(number, row) for number, row in rows if any(_string(value) for value in row)]
+    if not nonempty:
+        raise InputError(f"{name}: missing headers")
+    _, header = nonempty[0]
+    names = [_string(value) for value in header]
+    if len(names) != len(set(names)) or not set(headers).issubset(names):
+        raise InputError(f"{name}: missing or duplicate required headers")
+    indexes = {key: names.index(key) for key in headers}
+    seen = {}
+    conflicting_cases = set()
+    time_field = {"labels": "changed_at", "cash_prices": "active_from"}.get(name)
+    for number, values in nonempty[1:]:
+        raw = {key: values[index] if index < len(values) else None for key, index in indexes.items()}
+        pair = (_string(raw.get("store_id")), _string(raw.get("product_id")))
+        if name == "complaints" and complaint_marks and number in complaint_marks:
+            code = complaint_marks[number]
+            message = (
+                "Identical duplicate skipped"
+                if code == "duplicate"
+                else "Conflicting records share an identity"
+            )
+            dataset.issues.append(Issue(name, number, "", code, message, dataset.part_id))
+            if code == "conflict":
+                conflicting_cases.add(_string(raw.get("case_id")))
+            continue
+        parsed = {}
+        invalid = False
+        for key in headers:
+            value = raw[key]
+            try:
+                if key == "printed_at" and not _string(value):
+                    parsed[key] = None
+                elif not _string(value):
+                    raise ValueError("Required value is missing")
+                elif key in ("price_label", "cash_price"):
+                    parsed[key] = _money(value)
+                elif key in ("changed_at", "printed_at", "active_from", "complaint_time"):
+                    parsed[key] = _date(value, tz)
+                else:
+                    cleaned = _string(value)
+                    maximum = 32767 if key == "text" else 128 if key == "label_type" else 255
+                    if "\x00" in cleaned or len(cleaned) > maximum:
+                        raise ValueError(f"Expected text up to {maximum} characters without NUL")
+                    parsed[key] = cleaned
+            except (ValueError, OverflowError) as exc:
+                dataset.issues.append(
+                    Issue(name, number, key, "invalid_value", str(exc), dataset.part_id)
+                )
+                if key == "printed_at":
+                    parsed[key] = None
+                else:
+                    invalid = True
+        if invalid:
+            if name != "complaints" and _known_pair(pair):
+                dataset.blocked_positions.add(pair)
+                dataset.blocked_invalid.add(pair)
+                moment = parsed.get(time_field) if time_field and time_field in parsed else None
+                if moment is None and time_field:
+                    try:
+                        moment = _date(raw.get(time_field), tz)
+                    except (ValueError, OverflowError, TypeError):
+                        moment = None
+                _remember_block(dataset, pair, moment)
+            continue
+        cls = {"labels": LabelRow, "cash_prices": CashRow, "complaints": ComplaintRow}[name]
+        row = cls(**parsed, row_number=number)
+        identity = (
+            (pair, parsed["changed_at"])
+            if name == "labels"
+            else (pair, parsed["active_from"])
+            if name == "cash_prices"
+            else parsed["case_id"]
+        )
+        payload = tuple(parsed[key] for key in headers)
+        if identity in seen:
+            if payload == seen[identity]:
+                dataset.issues.append(
+                    Issue(name, number, "", "duplicate", "Identical duplicate skipped", dataset.part_id)
+                )
+            else:
+                dataset.issues.append(
+                    Issue(
+                        name,
+                        number,
+                        "",
+                        "conflict",
+                        "Conflicting records share an identity",
+                        dataset.part_id,
+                    )
+                )
+                if name != "complaints":
+                    dataset.blocked_positions.add(pair)
+                    dataset.blocked_conflict.add(pair)
+                    _remember_block(dataset, pair, parsed.get(time_field))
+                else:
+                    conflicting_cases.add(parsed["case_id"])
+            continue
+        seen[identity] = payload
+        getattr(dataset, name).append(row)
+    if conflicting_cases:
+        dataset.complaints = [
+            row for row in dataset.complaints if row.case_id not in conflicting_cases
+        ]

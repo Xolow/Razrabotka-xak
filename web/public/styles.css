@@ -1493,6 +1493,64 @@ button:not(:disabled) {
   }
 }
 
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.segmented button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #ffffff24;
+  border-radius: 999px;
+  background: transparent;
+  color: #ffffffd9;
+  font: inherit;
+}
+
+.segmented button[aria-pressed="true"] {
+  background: #0066ff;
+  border-color: #0066ff;
+  color: #fff;
+}
+
+.heat-cell--quality {
+  width: 72px;
+  min-width: 72px;
+  height: 52px;
+  min-height: 44px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.heat-cell--quality small {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.quality-reasons,
+.incident-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+
+.incident-card {
+  margin-bottom: 12px;
+}
+
+.incident-card h3,
+.incident-card p {
+  margin: 0 0 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

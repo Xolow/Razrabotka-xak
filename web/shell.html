@@ -51,6 +51,7 @@
                 <a id="export-link" class="button button-secondary" href="#"
                   >Выгрузить Excel <span aria-hidden="true">↗</span></a
                 >
+                <a id="export-csv" class="button button-secondary" href="#">Скачать CSV</a>
                 <button id="demo-button" class="button button-dark" type="button">
                   Демо-данные
                 </button>
@@ -84,8 +85,48 @@
 
               <div class="section-heading">
                 <div>
+                  <h2>План на смену</h2>
+                  <p id="shift-rule">
+                    Сколько товарных позиций сотрудник готов проверить. Берутся уже созданные
+                    задания.
+                  </p>
+                </div>
+              </div>
+              <form id="shift-form" class="panel compare-form">
+                <label class="field" for="shift-store"
+                  >Магазин
+                  <select id="shift-store">
+                    <option value="">Выберите магазин</option>
+                  </select>
+                </label>
+                <div class="floating-field">
+                  <input
+                    id="shift-limit"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value="10"
+                    placeholder=" "
+                    inputmode="numeric"
+                  />
+                  <label class="floating-field-label" for="shift-limit">Позиций</label>
+                </div>
+                <button class="button button-dark" type="submit">Составить план</button>
+              </form>
+              <p id="shift-note" class="panel-copy" hidden></p>
+              <ol id="shift-list" class="priority-list"></ol>
+              <p id="shift-empty" class="empty-state" hidden>Выберите магазин и составьте план.</p>
+
+              <div class="section-heading">
+                <div>
                   <h2>Карта рисков</h2>
-                  <p>Уникальные товары с расхождением цен по магазину и дню.</p>
+                  <p id="heatmap-caption">Уникальные товары с расхождением цен по магазину и дню.</p>
+                </div>
+                <div class="segmented" role="radiogroup" aria-label="Режим карты">
+                  <button type="button" id="heat-mode-risk" aria-pressed="true">Расхождения</button>
+                  <button type="button" id="heat-mode-quality" aria-pressed="false">
+                    Качество данных
+                  </button>
                 </div>
               </div>
               <div
@@ -98,7 +139,8 @@
               <p id="heatmap-empty" class="empty-state" hidden>
                 Для этой загрузки нет дней с наблюдениями.
               </p>
-              <ul class="heat-legend" aria-label="Легенда карты рисков">
+              <p id="quality-rule" class="panel-copy" hidden></p>
+              <ul id="heat-legend" class="heat-legend" aria-label="Легенда карты рисков">
                 <li>
                   <span class="heat-swatch heat-swatch--zero" aria-hidden="true">0</span>
                   Есть наблюдения, расхождений нет
@@ -112,6 +154,35 @@
                   Нет сопоставимых данных
                 </li>
               </ul>
+              <div id="quality-detail" class="panel" hidden></div>
+
+              <div class="section-heading">
+                <div>
+                  <h2>Возможные массовые инциденты</h2>
+                  <p id="incident-rule">
+                    Гипотеза об общей причине: один прайс-лист, одно направление разницы и окно 60
+                    минут не меньше чем в трёх магазинах.
+                  </p>
+                </div>
+              </div>
+              <form id="incident-form" class="panel compare-form">
+                <label class="field" for="incident-store"
+                  >Магазин
+                  <select id="incident-store">
+                    <option value="">Все магазины</option>
+                  </select>
+                </label>
+                <label class="field" for="incident-from"
+                  >С даты
+                  <input id="incident-from" type="date" />
+                </label>
+                <label class="field" for="incident-to"
+                  >По дату
+                  <input id="incident-to" type="date" />
+                </label>
+                <button class="button button-dark" type="submit">Найти инциденты</button>
+              </form>
+              <div id="incident-result"></div>
 
               <div class="section-heading">
                 <div>
@@ -335,6 +406,7 @@
                   <thead>
                     <tr>
                       <th scope="col">Источник</th>
+                      <th scope="col">Часть</th>
                       <th scope="col">Строка</th>
                       <th scope="col">Поле</th>
                       <th scope="col">Ошибка</th>

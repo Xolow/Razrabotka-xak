@@ -74,7 +74,75 @@ def generate_rows(seed: int = 42) -> dict[str, list[list[object]]]:
     rows["labels"].append(["S001", "P0002", 10, "regular", "invalid-date", None, "synthetic"])
     rows["cash_prices"].append(["S002", "P0003", -1, start, "synthetic"])
     rows["complaints"].append(["bad-case", "", "P0001", start, "Пропуск магазина"])
+    _append_demo_scenarios(rows)
     return rows
+
+
+def _append_demo_scenarios(rows) -> None:
+    """Small, fixed stories for the incident rule, the shift plan and data quality.
+
+    Dates stay inside 5–11 January 2026 so the original seven-day demo span holds.
+    """
+    from zoneinfo import ZoneInfo
+
+    from price_control.rules import window_bounds
+
+    zone = ZoneInfo("Europe/Moscow")
+    anchor = datetime(2026, 1, 6, 15, 0, tzinfo=zone)
+    start, end = window_bounds(anchor, 60)
+
+    def local(moment: datetime) -> datetime:
+        return moment.astimezone(zone).replace(tzinfo=None)
+
+    inside = [local(start + timedelta(minutes=5 + 8 * index)) for index in range(5)]
+    outside = local(end)
+    stamp = datetime(2026, 1, 6, 9, 0)
+    later = datetime(2026, 1, 6, 18, 0)
+    for index, store in enumerate(("I01", "I02", "I03", "I04", "I05")):
+        label = 100.0
+        rows["labels"].append([store, "W01", label, "regular", inside[index], inside[index] + timedelta(minutes=20), "synthetic"])
+        rows["cash_prices"].append([store, "W01", 120.0, inside[index], "PL-WAVE"])
+    rows["labels"].append(["I01", "W01", 110.0, "regular", inside[0] + timedelta(minutes=10), inside[0] + timedelta(minutes=30), "synthetic"])
+    rows["labels"].append(["I06", "W01", 100.0, "regular", inside[0], inside[0] + timedelta(minutes=20), "synthetic"])
+    rows["cash_prices"].append(["I06", "W01", 120.0, inside[0], "PL-OTHER"])
+    rows["labels"].append(["I07", "W01", 100.0, "regular", inside[1], inside[1] + timedelta(minutes=20), "synthetic"])
+    rows["cash_prices"].append(["I07", "W01", 80.0, inside[1], "PL-WAVE"])
+    rows["labels"].append(["I08", "W01", 100.0, "regular", outside, outside + timedelta(minutes=20), "synthetic"])
+    rows["cash_prices"].append(["I08", "W01", 120.0, outside, "PL-WAVE"])
+    rows["complaints"].append(
+        [
+            "WAVE-1",
+            "I01",
+            "W01",
+            inside[0] + timedelta(hours=1),
+            'Покупатель сказал: «цена не та», и добавил "кавычки".\nВторая строка.',
+        ]
+    )
+    for index in range(1, 13):
+        product = f"A{index:02d}"
+        rows["labels"].append(["PLAN", product, 100.0, "regular", stamp, stamp + timedelta(minutes=20), "synthetic"])
+        rows["cash_prices"].append(["PLAN", product, 180.0 - index, stamp, "PL-PLAN"])
+    rows["labels"].append(["PLAN", "A01", 105.0, "regular", stamp + timedelta(hours=2), stamp + timedelta(hours=2, minutes=20), "synthetic"])
+    rows["complaints"].append(["PLAN-A01", "PLAN", "A01", stamp + timedelta(hours=1), "Нужно проверить ценник"])
+    rows["labels"].append(["PLAN", "A14", 100.0, "regular", stamp, stamp + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["PLAN", "A14", 150.0, stamp, "PL-PLAN"])
+    rows["labels"].append(["PLAN", "A14", 100.0, "regular", later, later + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["PLAN", "A14", 100.0, later, "PL-PLAN"])
+    noon = datetime(2026, 1, 6, 10, 0)
+    rows["labels"].append(["Q1", "QA", 10.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q1", "QB", 10.0, noon, "PL-Q"])
+    rows["labels"].append(["Q1", "QC", 15.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q1", "QC", 15.0, noon, "PL-Q"])
+    rows["cash_prices"].append(["Q1", "QC", 16.0, noon, "PL-Q"])
+    rows["labels"].append(["Q1", "QD", 20.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q1", "QD", 20.0, noon, "PL-Q"])
+    rows["labels"].append(["Q2", "R1", 30.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q2", "R1", 30.0, noon, "PL-Q"])
+    rows["labels"].append(["Q2", "R2", 40.0, "regular", noon, noon + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q2", "R2", 40.0, noon, "PL-Q"])
+    eighth = datetime(2026, 1, 8, 10, 0)
+    rows["labels"].append(["Q3", "Z1", 50.0, "regular", eighth, eighth + timedelta(minutes=15), "synthetic"])
+    rows["cash_prices"].append(["Q3", "Z1", 50.0, eighth, "PL-Q"])
 
 
 def generate_sources(seed: int = 42) -> dict[str, tuple[str, bytes]]:
@@ -108,11 +176,44 @@ def generate(output: Path, seed: int = 42) -> None:
 
 
 def main() -> None:
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--profile", choices=("case", "demo", "large"), default="demo")
+    parser.add_argument("--stores", type=int)
+    parser.add_argument("--products", type=int)
+    parser.add_argument("--days", type=int)
+    parser.add_argument("--start", help="Дата начала ГГГГ-ММ-ДД, для large по умолчанию 2026-04-01")
+    parser.add_argument("--daily-update-percent", type=float, default=1.0)
     args = parser.parse_args()
-    generate(args.output, args.seed)
+    if args.profile == "demo":
+        from scripts.profiles import write_demo
+
+        write_demo(args.output, args.seed)
+    elif args.profile == "case":
+        from scripts.profiles import write_case
+
+        write_case(args.output, args.seed)
+    else:
+        from datetime import date
+
+        from scripts.profiles import write_large
+
+        start = date.fromisoformat(args.start) if args.start else date(2026, 4, 1)
+        write_large(
+            args.output,
+            seed=args.seed,
+            stores=args.stores or 50,
+            products=args.products or 1_000_000,
+            days=args.days or 30,
+            start=start,
+            daily_update_percent=args.daily_update_percent,
+        )
 
 
 if __name__ == "__main__":

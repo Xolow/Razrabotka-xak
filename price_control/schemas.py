@@ -31,6 +31,7 @@ class BatchResult(Record):
 
 class ImportIssueResult(Record):
     source: str
+    part_id: str = ""
     row_number: int
     field: str
     code: str
@@ -124,6 +125,12 @@ class CompareResult(BaseModel):
     repeating: list[CompareItem]
     aligned: list[CompareItem]
     insufficient: list[CompareItem]
+    appeared_total: int = 0
+    repeating_total: int = 0
+    aligned_total: int = 0
+    insufficient_total: int = 0
+    offset: int = 0
+    limit: int = 100
 
 
 class StatusUpdate(BaseModel):
@@ -178,3 +185,108 @@ class Summary(Measures):
     batch_id: UUID
     as_of: datetime
     stores: list[StoreMeasures]
+
+
+class ShiftPlan(BaseModel):
+    store_id: str
+    requested: int
+    available: int
+    total: int
+    offset: int
+    limit: int
+    note: str | None = None
+    rule: str
+    items: list[PriorityCheck]
+
+
+class IncidentGroup(BaseModel):
+    id: str
+    price_list: str
+    direction: str
+    window_start: datetime
+    window_end: datetime
+    stores: int
+    positions: int
+    episodes: int = 0
+    title: str
+    recommendation: str
+    store_ids: list[str] = Field(default_factory=list)
+
+
+class IncidentPage(BaseModel):
+    availability: Literal["ok", "empty", "insufficient"]
+    window_minutes: int
+    min_stores: int
+    boundary: str
+    rule: str
+    eligible_episodes: int
+    total: int
+    offset: int
+    limit: int
+    groups: list[IncidentGroup]
+
+
+class IncidentDetail(BaseModel):
+    id: str
+    title: str
+    price_list: str
+    direction: str
+    window_start: datetime
+    window_end: datetime
+    stores: int
+    positions: int
+    rule: str
+    recommendation: str
+    total: int
+    offset: int
+    limit: int
+    items: list[CheckResult]
+
+
+class QualityCell(BaseModel):
+    day: str
+    state: Literal["measured", "no_data"]
+    observed: int | None = None
+    comparable: int | None = None
+    coverage: float | None = None
+    missing_price: int | None = None
+    conflict: int | None = None
+    invalid: int | None = None
+    discrepancies: int | None = None
+    complaints: int | None = None
+
+
+class QualityRow(BaseModel):
+    store_id: str
+    cells: list[QualityCell]
+
+
+class QualityMap(BaseModel):
+    mode: Literal["quality"]
+    rule: str
+    days: list[str]
+    rows: list[QualityRow]
+
+
+class QualityPair(BaseModel):
+    store_id: str
+    product_id: str
+    primary: str
+    reasons: list[str]
+    discrepancy: bool
+    label_price: Decimal | None = None
+    cash_price: Decimal | None = None
+    label_row: int | None = None
+    cash_row: int | None = None
+    part_id: str = ""
+    complaints: int = 0
+
+
+class QualityDetail(BaseModel):
+    store_id: str
+    day: str
+    rule: str
+    total: int
+    offset: int
+    limit: int
+    items: list[QualityPair]
