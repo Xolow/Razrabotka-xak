@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Контроль цен</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script type="module" src="/assets/app.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">Ц</span
+          ><span>Контроль<br />цен</span>
+        </div>
+        <nav class="navigation" aria-label="Основная навигация">
+          <button type="button" data-view="overview" aria-current="page">
+            <span class="nav-icon" aria-hidden="true">◫</span>Обзор
+          </button>
+          <button type="button" data-view="checks">
+            <span class="nav-icon" aria-hidden="true">≡</span>Проверки
+          </button>
+          <button type="button" data-view="imports">
+            <span class="nav-icon" aria-hidden="true">↑</span>Загрузки
+          </button>
+        </nav>
+      </aside>
+      <main class="main-content">
+        <header class="topbar">
+          <div class="topbar-actions">
+            <label class="batch-label" for="batch-select"
+              >Загрузка
+              <select id="batch-select" aria-label="Выберите загрузку"></select
+            ></label>
+            <a id="export-link" class="button button-secondary" href="#"
+              >Выгрузить Excel <span aria-hidden="true">↗</span></a
+            >
+            <button id="demo-button" class="button button-dark" type="button">
+              Демо-данные
+            </button>
+          </div>
+        </header>
+        <div class="status-line">
+          <span id="connection-state" role="status">Подключение…</span
+          ><span id="status-message" role="status"></span>
+        </div>
+        <div
+          id="global-error"
+          class="alert alert-error"
+          role="alert"
+          hidden
+        ></div>
+
+        <section id="view-overview" class="view">
+          <div class="page-heading">
+            <div>
+              <h1>Обзор расхождений</h1>
+              <p>Приоритеты проверки по магазинам и текущей загрузке данных.</p>
+            </div>
+          </div>
+          <div id="overview-metrics" class="metrics-grid"></div>
+          <div class="section-heading">
+            <div>
+              <h2>Где нужна проверка</h2>
+              <p id="overview-scope">Данные выбранной загрузки</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table role="table" class="stores-table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader">Магазин</th>
+                  <th role="columnheader">Риск</th>
+                  <th role="columnheader">Расхождения</th>
+                  <th role="columnheader">Открытые проверки</th>
+                  <th role="columnheader">Жалобы</th>
+                  <th role="columnheader">Действие</th>
+                </tr>
+              </thead>
+              <tbody id="store-rows" role="rowgroup"></tbody>
+            </table>
+            <div id="overview-empty" class="empty-state" hidden>
+              Нет данных для отображения. Загрузите файлы или откройте
+              демо-данные.
+            </div>
+          </div>
+        </section>
+
+        <section id="view-checks" class="view" hidden>
+          <div class="page-heading">
+            <div>
+              <h1>Проверки</h1>
+              <p>Найдите расхождение, изучите причину и обновите статус.</p>
+            </div>
+          </div>
+          <form id="check-filters" class="filter-panel">
+            <label
+              >Магазин<select id="check-store" name="store_id">
+                <option value="">Все магазины</option>
+              </select></label
+            >
+            <label
+              >Товар<input
+                name="product_id"
+                type="search"
+                placeholder="ID товара"
+            /></label>
+            <label
+              >Риск<select name="risk">
+                <option value="">Все уровни</option>
+                <option value="high">Высокий</option>
+                <option value="medium">Средний</option>
+                <option value="low">Низкий</option>
+              </select></label
+            >
+            <label
+              >Статус<select name="status">
+                <option value="">Все статусы</option>
+                <option value="open">Открыта</option>
+                <option value="confirmed">Подтверждена</option>
+                <option value="dismissed">Отклонена</option>
+                <option value="resolved">Устранена</option>
+              </select></label
+            >
+            <label
+              >Актуальность<select name="current">
+                <option value="">Все</option>
+                <option value="true">Актуальные</option>
+                <option value="false">Неактуальные</option>
+              </select></label
+            >
+            <div class="filter-actions">
+              <button class="button button-dark" type="submit">
+                Применить
+              </button>
+              <button
+                id="check-reset"
+                class="button button-secondary"
+                type="button"
+              >
+                Сбросить
+              </button>
+            </div>
+          </form>
+          <div class="section-heading compact">
+            <div><h2>Список проверок</h2></div>
+          </div>
+          <div class="table-wrap">
+            <table role="table" class="checks-table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader">Риск</th>
+                  <th role="columnheader">Магазин / товар</th>
+                  <th role="columnheader">Ценник</th>
+                  <th role="columnheader">Касса</th>
+                  <th role="columnheader">Разница</th>
+                  <th role="columnheader">Причина</th>
+                  <th role="columnheader">Статус</th>
+                  <th role="columnheader">Действие</th>
+                </tr>
+              </thead>
+              <tbody id="check-rows" role="rowgroup"></tbody>
+            </table>
+            <div id="check-empty" class="empty-state" hidden>
+              Проверки не найдены. Попробуйте изменить фильтры.
+            </div>
+          </div>
+          <div class="pagination">
+            <span id="check-page-info"></span>
+            <div>
+              <button
+                id="check-prev"
+                class="button button-secondary"
+                type="button"
+              >
+                ← Назад</button
+              ><button
+                id="check-next"
+                class="button button-secondary"
+                type="button"
+              >
+                Вперёд →
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-imports" class="view" hidden>
+          <div class="page-heading">
+            <div>
+              <h1>Загрузки</h1>
+              <p>Добавьте данные для расчёта и проверьте ошибки в строках.</p>
+            </div>
+          </div>
+          <div class="import-layout">
+            <div class="panel">
+              <div class="panel-heading">
+                <div><h2>Файлы для анализа</h2></div>
+              </div>
+              <p class="panel-copy">
+                Выберите файлы с ценниками, кассовыми ценами и обращениями.
+              </p>
+              <form id="upload-form" class="upload-form">
+                <label
+                  >Ценники<input
+                    type="file"
+                    name="labels"
+                    accept=".csv,.xlsx"
+                    required
+                /></label>
+                <label
+                  >Цены на кассе<input
+                    type="file"
+                    name="cash_prices"
+                    accept=".csv,.xlsx"
+                    required
+                /></label>
+                <label
+                  >Жалобы<input
+                    type="file"
+                    name="complaints"
+                    accept=".csv,.xlsx"
+                    required
+                /></label>
+                <div class="form-row">
+                  <label
+                    >Дата и время среза (местное время)<input
+                      type="datetime-local"
+                      name="as_of" /></label
+                  ><label
+                    >Задержка печати, мин<input
+                      type="number"
+                      name="print_delay_minutes"
+                      value="120"
+                      min="0"
+                      max="10080"
+                  /></label>
+                </div>
+                <button type="submit" class="button button-dark">
+                  Загрузить и рассчитать <span aria-hidden="true">→</span>
+                </button>
+                <div id="upload-status" role="status"></div>
+                <div
+                  id="upload-error"
+                  class="alert alert-error"
+                  role="alert"
+                  hidden
+                ></div>
+              </form>
+            </div>
+            <div class="panel">
+              <div class="panel-heading"><h2>История загрузок</h2></div>
+              <div id="import-batches" class="batch-list"></div>
+              <div id="import-history-empty" class="empty-state" hidden></div>
+              <div class="pagination">
+                <span id="import-page-info"></span>
+                <div>
+                  <button
+                    id="import-prev"
+                    class="button button-secondary"
+                    type="button"
+                  >
+                    ← Назад
+                  </button>
+                  <button
+                    id="import-next"
+                    class="button button-secondary"
+                    type="button"
+                  >
+                    Вперёд →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="section-heading">
+            <div>
+              <h2>Ошибки загрузки</h2>
+              <p>Строки, которые требуют внимания.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table role="table" class="issues-table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader">Источник</th>
+                  <th role="columnheader">Строка</th>
+                  <th role="columnheader">Поле</th>
+                  <th role="columnheader">Ошибка</th>
+                </tr>
+              </thead>
+              <tbody id="issue-rows" role="rowgroup"></tbody>
+            </table>
+            <div id="issue-empty" class="empty-state" hidden>
+              Ошибок не найдено.
+            </div>
+          </div>
+          <div class="pagination">
+            <span id="issue-page-info"></span>
+            <div>
+              <button
+                id="issue-prev"
+                class="button button-secondary"
+                type="button"
+              >
+                ← Назад</button
+              ><button
+                id="issue-next"
+                class="button button-secondary"
+                type="button"
+              >
+                Вперёд →
+              </button>
+            </div>
+          </div>
+        </section>
+        <footer class="footer"><a href="/docs">Документация API</a></footer>
+      </main>
+    </div>
+    <dialog id="detail-dialog" aria-labelledby="detail-title">
+      <div class="dialog-heading">
+        <div><h2 id="detail-title">Детали расхождения</h2></div>
+        <button
+          id="detail-close"
+          type="button"
+          class="close-button"
+          aria-label="Закрыть"
+        >
+          ×
+        </button>
+      </div>
+      <div id="detail-body"></div>
+    </dialog>
+  </body>
+</html>

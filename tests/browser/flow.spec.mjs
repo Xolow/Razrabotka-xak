@@ -1,0 +1,177 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+
+const nav = (page, view) => page.locator(`.navigation [data-view="${view}"]`);
+const uploadInput = (page, input) =>
+  page.locator(`#upload-form input[name="${input}"]`);
+
+function file(name, text) {
+  return {
+    name: `${name}.csv`,
+    mimeType: "text/csv",
+    buffer: Buffer.from(text),
+  };
+}
+
+function uploaded(page, path) {
+  return page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === path &&
+      response.request().method() === "POST",
+  );
+}
+
+function statusUpdate(page) {
+  return page.waitForResponse(
+    (response) =>
+      /^\/api\/v1\/checks\/[^/]+\/status$/.test(
+        new URL(response.url()).pathname,
+      ) && response.request().method() === "PATCH",
+  );
+}
+
+test("демоданные, загрузка, карточка проверки, история и выгрузка Excel", async ({
+  page,
+}) => {
+  const browserErrors = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Обзор расхождений" }),
+  ).toBeVisible();
+
+  const demoRequest = uploaded(page, "/api/v1/demo");
+  await page.locator("#demo-button").click();
+  const demoResponse = await demoRequest;
+  expect(demoResponse.ok()).toBe(true);
+  const demo = await demoResponse.json();
+  expect(demo.counts.labels).toBeGreaterThanOrEqual(1260);
+  await expect(page.locator("#batch-select")).toHaveValue(demo.id);
+  await expect(page.locator("#store-rows tr")).toHaveCount(3);
+  await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
+  const storeLink = page.locator("#store-rows [data-store-id]").first();
+  const demoStore = await storeLink.getAttribute("data-store-id");
+  await storeLink.click();
+  await expect(page.locator("#check-store")).toHaveValue(demoStore);
+  await expect(
+    page.locator("#check-rows [data-check-id]").first(),
+  ).toBeVisible();
+
+  await nav(page, "imports").click();
+  await expect(
+    page.getByRole("heading", { name: "Загрузки", exact: true }),
+  ).toBeVisible();
+  const store = `QA-${randomUUID().slice(0, 8)}`;
+  await uploadInput(page, "labels").setInputFiles(
+    file(
+      "labels",
+      "store_id,product_id,price_label,label_type,changed_at,printed_at,source\n" +
+        `${store},P-42,99.99,promo,2026-04-01T06:00:00Z,2026-04-01T06:10:00Z,ценообразование\n` +
+        `${store},P-43,bad,regular,2026-04-01T06:00:00Z,,ценообразование\n`,
+    ),
+  );
+  await uploadInput(page, "cash_prices").setInputFiles(
+    file(
+      "cash_prices",
+      "store_id,product_id,cash_price,active_from,source_price_list\n" +
+        `${store},P-42,109.99,2026-04-01T06:00:00Z,PL-01\n`,
+    ),
+  );
+  await uploadInput(page, "complaints").setInputFiles(
+    file(
+      "complaints",
+      "case_id,store_id,product_id,complaint_time,text\n" +
+        `C-42,${store},P-42,2026-04-01T08:00:00Z,<em>Скидка отсутствует</em>\n`,
+    ),
+  );
+  const batchRequest = uploaded(page, "/api/v1/batches");
+  await page.locator("#upload-form button[type=submit]").click();
+  const batchResponse = await batchRequest;
+  expect(batchResponse.status()).toBe(201);
+  const batch = await batchResponse.json();
+  await expect(page.locator("#batch-select")).toHaveValue(batch.id);
+
+  await nav(page, "imports").click();
+  expect(batch.counts.import_issues).toBe(1);
+  await expect(page.locator("#issue-rows tr")).toHaveCount(1);
+  await expect(page.locator("#issue-rows tr")).toContainText(
+    "Укажите неотрицательную цену",
+  );
+  await expect(
+    page.locator(`#import-batches [data-batch-id="${batch.id}"]`),
+  ).toContainText("Выбрана");
+  await nav(page, "checks").click();
+  await page.locator("#check-store").selectOption(store);
+  await page.locator("#check-filters [name=product_id]").fill("P-42");
+  await page.locator("#check-filters [name=current]").selectOption("true");
+  await page.locator("#check-filters button[type=submit]").click();
+  const row = page.locator("#check-rows tr").filter({ hasText: "P-42" });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button").click();
+
+  const details = page.locator("#detail-dialog");
+  await expect(details).toBeVisible();
+  await expect(details).toContainText("<em>Скидка отсутствует</em>");
+  await expect(details).toContainText("PL-01");
+  await details.locator("textarea").fill("Проверено по ценнику и кассе");
+  const confirming = statusUpdate(page);
+  await details.getByRole("button", { name: /Подтверд/ }).click();
+  const confirmed = await confirming;
+  expect(confirmed.ok()).toBe(true);
+  expect((await confirmed.json()).status).toBe("confirmed");
+  await expect(details).toContainText("Проверено по ценнику и кассе");
+
+  const resolving = statusUpdate(page);
+  await details.locator('[data-status="resolved"]').click();
+  const resolved = await resolving;
+  expect(resolved.ok()).toBe(true);
+  expect((await resolved.json()).status).toBe("resolved");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+  await nav(page, "overview").click();
+
+  const download = page.waitForEvent("download");
+  await page.locator("#export-link").click();
+  expect((await download).suggestedFilename()).toMatch(/\.xlsx$/i);
+  expect(browserErrors).toEqual([]);
+});
+
+test("интерфейс открывается на узком экране без горизонтальной прокрутки страницы", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Обзор расхождений" }),
+  ).toBeVisible();
+  const demoRequest = uploaded(page, "/api/v1/demo");
+  await page.locator("#demo-button").click();
+  expect((await demoRequest).ok()).toBe(true);
+  const storeLink = page.locator("#store-rows [data-store-id]").first();
+  await expect(storeLink).toBeVisible();
+  expect(
+    await storeLink.boundingBox().then((box) => box.x + box.width),
+  ).toBeLessThanOrEqual(390);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await storeLink.click();
+  const checkLink = page.locator("#check-rows [data-check-id]").first();
+  await expect(checkLink).toBeVisible();
+  expect(
+    await checkLink.boundingBox().then((box) => box.x + box.width),
+  ).toBeLessThanOrEqual(390);
+
+  await nav(page, "imports").click();
+  await expect(
+    page.getByRole("heading", { name: "Загрузки", exact: true }),
+  ).toBeVisible();
+  for (const source of ["labels", "cash_prices", "complaints"]) {
+    await expect(uploadInput(page, source)).toBeVisible();
+    await expect(uploadInput(page, source)).toHaveAttribute("required", "");
+  }
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});

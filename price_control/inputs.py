@@ -1,0 +1,282 @@
+"""Safe, row-addressable ingestion of price-control source files."""
+
+from __future__ import annotations
+
+import csv
+import io
+import zipfile
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from openpyxl import load_workbook
+
+
+class InputError(ValueError):
+    """The input file cannot be interpreted structurally."""
+
+
+@dataclass(frozen=True)
+class LabelRow:
+    store_id: str
+    product_id: str
+    price_label: Decimal
+    label_type: str
+    changed_at: datetime
+    printed_at: datetime | None
+    source: str
+    row_number: int
+
+
+@dataclass(frozen=True)
+class CashRow:
+    store_id: str
+    product_id: str
+    cash_price: Decimal
+    active_from: datetime
+    source_price_list: str
+    row_number: int
+
+
+@dataclass(frozen=True)
+class ComplaintRow:
+    case_id: str
+    store_id: str
+    product_id: str
+    complaint_time: datetime
+    text: str
+    row_number: int
+
+
+@dataclass(frozen=True)
+class Issue:
+    source: str
+    row_number: int
+    field: str
+    code: str
+    message: str
+
+
+@dataclass
+class Dataset:
+    labels: list[LabelRow] = field(default_factory=list)
+    cash_prices: list[CashRow] = field(default_factory=list)
+    complaints: list[ComplaintRow] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
+    blocked_positions: set[tuple[str, str]] = field(default_factory=set)
+
+
+HEADERS = {
+    "labels": (
+        "store_id",
+        "product_id",
+        "price_label",
+        "label_type",
+        "changed_at",
+        "printed_at",
+        "source",
+    ),
+    "cash_prices": ("store_id", "product_id", "cash_price", "active_from", "source_price_list"),
+    "complaints": ("case_id", "store_id", "product_id", "complaint_time", "text"),
+}
+MAX_BYTES = 20 * 1024 * 1024
+MAX_UNCOMPRESSED = 100 * 1024 * 1024
+MAX_ROWS = 100_000
+MAX_COLUMNS = 100
+
+
+def _rows(filename: str, data: bytes):
+    if len(data) > MAX_BYTES:
+        raise InputError(f"{filename}: file exceeds size limit")
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".csv":
+        try:
+            text = data.decode("utf-8-sig")
+            sample = text[:8192]
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=",;")
+                delimiter = dialect.delimiter
+            except csv.Error:
+                delimiter = ";" if sample.count(";") > sample.count(",") else ","
+            reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+            rows = []
+            for row in reader:
+                if len(rows) >= MAX_ROWS + 1 or len(row) > MAX_COLUMNS:
+                    raise InputError(f"{filename}: row or column limit exceeded")
+                rows.append((reader.line_num, row))
+            return rows
+        except (UnicodeDecodeError, csv.Error) as exc:
+            raise InputError(f"{filename}: invalid UTF-8 CSV: {exc}") from exc
+    if suffix != ".xlsx":
+        raise InputError(f"{filename}: expected CSV or XLSX")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 10000 or sum(item.file_size for item in entries) > MAX_UNCOMPRESSED:
+                raise InputError(f"{filename}: workbook exceeds expanded size limit")
+        workbook = load_workbook(
+            io.BytesIO(data), read_only=True, data_only=False, keep_links=False
+        )
+        try:
+            for sheet in workbook.worksheets:
+                if sheet.sheet_state != "visible":
+                    continue
+                rows = []
+                for number, cells in enumerate(sheet.iter_rows(), 1):
+                    if number > MAX_ROWS + 1 or len(cells) > MAX_COLUMNS:
+                        raise InputError(f"{filename}: row or column limit exceeded")
+                    if any(cell.data_type == "f" for cell in cells):
+                        raise InputError(f"{filename}: formulas are not supported")
+                    rows.append((number, [cell.value for cell in cells]))
+                if any(any(v is not None and str(v).strip() for v in row) for _, row in rows):
+                    return rows
+            raise InputError(f"{filename}: no data sheet")
+        finally:
+            workbook.close()
+    except InputError:
+        raise
+    except Exception as exc:
+        raise InputError(f"{filename}: invalid XLSX workbook") from exc
+
+
+def _string(value):
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _money(value):
+    try:
+        number = Decimal(_string(value).replace(",", "."))
+        if (
+            not number.is_finite()
+            or number < 0
+            or number >= Decimal("1e16")
+            or number != number.quantize(Decimal("0.01"))
+        ):
+            raise ValueError
+        return number.quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Expected a non-negative price fitting NUMERIC(18, 2)") from None
+
+
+def _date(value, tz):
+    if isinstance(value, datetime):
+        result = value
+    else:
+        text = _string(value)
+        try:
+            result = datetime.fromisoformat(text)
+        except ValueError:
+            result = None
+            for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y"):
+                try:
+                    result = datetime.strptime(text, fmt)
+                    break
+                except ValueError:
+                    pass
+            if result is None:
+                raise ValueError("Expected a valid date and time") from None
+    if result.tzinfo is None:
+        result = result.replace(tzinfo=tz)
+    return result.astimezone(UTC)
+
+
+def parse_sources(
+    sources: Mapping[str, tuple[str, bytes]], timezone: str = "Europe/Moscow"
+) -> Dataset:
+    if set(sources) != set(HEADERS):
+        raise InputError("Exactly labels, cash_prices and complaints sources are required")
+    try:
+        tz = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise InputError(f"Unknown timezone: {timezone}") from exc
+    dataset = Dataset()
+    for name, headers in HEADERS.items():
+        filename, content = sources[name]
+        rows = _rows(filename, content)
+        nonempty = [(number, row) for number, row in rows if any(_string(v) for v in row)]
+        if not nonempty:
+            raise InputError(f"{name}: missing headers")
+        _, header = nonempty[0]
+        names = [_string(v) for v in header]
+        if len(names) != len(set(names)) or not set(headers).issubset(names):
+            raise InputError(f"{name}: missing or duplicate required headers")
+        indexes = {key: names.index(key) for key in headers}
+        seen = {}
+        conflicting_cases = set()
+        for number, values in nonempty[1:]:
+            raw = {
+                key: values[index] if index < len(values) else None
+                for key, index in indexes.items()
+            }
+            pair = (_string(raw.get("store_id")), _string(raw.get("product_id")))
+            parsed = {}
+            invalid = False
+            for key in headers:
+                value = raw[key]
+                try:
+                    if key == "printed_at" and not _string(value):
+                        parsed[key] = None
+                    elif not _string(value):
+                        raise ValueError("Required value is missing")
+                    elif key in ("price_label", "cash_price"):
+                        parsed[key] = _money(value)
+                    elif key in ("changed_at", "printed_at", "active_from", "complaint_time"):
+                        parsed[key] = _date(value, tz)
+                    else:
+                        cleaned = _string(value)
+                        maximum = 32767 if key == "text" else 128 if key == "label_type" else 255
+                        if "\x00" in cleaned or len(cleaned) > maximum:
+                            raise ValueError(
+                                f"Expected text up to {maximum} characters without NUL"
+                            )
+                        parsed[key] = cleaned
+                except (ValueError, OverflowError) as exc:
+                    dataset.issues.append(Issue(name, number, key, "invalid_value", str(exc)))
+                    if key == "printed_at":
+                        parsed[key] = None
+                    else:
+                        invalid = True
+            if invalid:
+                if name != "complaints" and all(
+                    part and len(part) <= 255 and "\x00" not in part for part in pair
+                ):
+                    dataset.blocked_positions.add(pair)
+                continue
+            cls = {"labels": LabelRow, "cash_prices": CashRow, "complaints": ComplaintRow}[name]
+            row = cls(**parsed, row_number=number)
+            identity = (
+                (pair, parsed["changed_at"])
+                if name == "labels"
+                else (pair, parsed["active_from"])
+                if name == "cash_prices"
+                else parsed["case_id"]
+            )
+            payload = tuple(parsed[key] for key in headers)
+            if identity in seen:
+                if payload == seen[identity]:
+                    dataset.issues.append(
+                        Issue(name, number, "", "duplicate", "Identical duplicate skipped")
+                    )
+                else:
+                    dataset.issues.append(
+                        Issue(name, number, "", "conflict", "Conflicting records share an identity")
+                    )
+                    if name != "complaints":
+                        dataset.blocked_positions.add(pair)
+                    else:
+                        conflicting_cases.add(parsed["case_id"])
+                continue
+            seen[identity] = payload
+            getattr(dataset, name).append(row)
+        if conflicting_cases:
+            dataset.complaints = [
+                row for row in dataset.complaints if row.case_id not in conflicting_cases
+            ]
+    return dataset

@@ -6,7 +6,7 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,74 +18,18 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install Python dependencies
-        run: python -m pip install -r requirements.lock
-      - name: Lint Python
-        run: |
-          ruff check common services tests scripts infrastructure/python
-          python scripts/openapi.py --check
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-      - name: Check TypeScript and build frontend
-        working-directory: frontend
-        run: |
-          npm run typecheck
-          npm run build
-      - name: Prepare isolated configuration
-        run: |
-          python3 scripts/init_env.py
-          set -a
-          source .env
-          set +a
-          echo "::add-mask::$DEMO_PASSWORD"
-      - name: Build and start Compose
-        run: docker compose up --build -d --wait
-      - name: Smoke gateway
-        run: curl --fail --retry 10 --retry-delay 3 --retry-connrefused http://localhost:8080/ -o /dev/null
-      - name: Run backend tests against Compose
-        run: |
-          set -a
-          source .env
-          set +a
-          echo "::add-mask::$DEMO_PASSWORD"
-          pytest -m 'not jury'
-      - name: Install Playwright browser
-        working-directory: frontend
-        run: npx playwright install --with-deps chromium
-      - name: Run browser workflow
-        run: |
-          set -a
-          source .env
-          set +a
-          echo "::add-mask::$DEMO_PASSWORD"
-          cd frontend
-          BASE_URL=http://localhost:8080 npm run e2e
-      - name: Check PostgreSQL backup and isolated restore
-        run: |
-          export BACKUP_UID="$(id -u)" BACKUP_GID="$(id -g)"
-          export BACKUP_DIR="$RUNNER_TEMP/studentclub-backups"
-          install -d -m 700 "$BACKUP_DIR"
-          docker compose -f compose.yaml -f compose.backup.yaml --profile backup run --rm --no-deps backup snapshot
-          snapshot="$(basename "$BACKUP_DIR"/*T*Z-*)"
-          docker compose -p restore-ci up -d --wait postgres
-          scripts/manage_backups.sh restore restore-ci "$snapshot"
-          if scripts/manage_backups.sh restore restore-ci "$snapshot"; then exit 1; fi
-      - name: Check HTTPS gateway
-        run: |
-          export TLS_SERVER_NAME=localhost TLS_PUBLIC_AUTHORITY=localhost:8443 TLS_HSTS_MAX_AGE=0
-          export STUDENTCLUB_TLS_DIR="$RUNNER_TEMP/studentclub-tls"
-          install -d -m 700 "$STUDENTCLUB_TLS_DIR"
-          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj /CN=localhost \
-            -addext subjectAltName=DNS:localhost -keyout "$STUDENTCLUB_TLS_DIR/privkey.pem" \
-            -out "$STUDENTCLUB_TLS_DIR/fullchain.pem"
-          docker compose -f compose.yaml -f compose.tls.yaml up -d --no-deps --wait gateway
-          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:8080/login)" = 308
-          curl --fail --cacert "$STUDENTCLUB_TLS_DIR/fullchain.pem" https://localhost:8443/login -o /dev/null
-      - name: Stop isolated restore database
-        if: always()
-        run: docker compose -p restore-ci down -v --remove-orphans
-      - name: Stop services
-        if: always()
-        run: docker compose down -v --remove-orphans
+      - run: python -m pip install -r requirements.lock
+      - run: ruff check price_control scripts tests
+      - run: docker compose up --build -d --wait
+      - run: pytest -q
+        env:
+          PRICING_TEST_BASE_URL: http://127.0.0.1:8080
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:web
+        env:
+          PRICING_TEST_BASE_URL: http://127.0.0.1:8080
+      - if: always()
+        run: docker compose logs --tail 80
+      - if: always()
+        run: docker compose down -v

@@ -1,117 +1,67 @@
-# StudentClub
+# Контроль расхождений цен
 
-StudentClub помогает организатору студенческого клуба вести справочник студентов, планировать мероприятия, регистрировать участников, отмечать посещение и формировать отчёты. Приложение импортирует три исходные таблицы Excel и сохраняет протокол отклонённых строк.
+Сервис загружает историю ценников, кассовых цен и обращений, формирует задания на проверку и сохраняет результаты в PostgreSQL. Правила и ограничения описаны в [материалах по кейсу](docs/case.md).
 
 ## Запуск
 
-Нужны Docker с Compose и Python 3.12. Запустите из корня репозитория.
-
-```bash
-python3 scripts/init_env.py
-docker compose up --build -d --wait
-```
-
-Откройте [http://localhost:8080](http://localhost:8080) и войдите с `DEMO_USERNAME` и `DEMO_PASSWORD` из локального `.env`. Скрипт создаёт случайные пароли и секреты. Auth Service при первом запуске создаёт указанного организатора с паролем, хешированным Argon2id. Изменение `DEMO_PASSWORD` после создания учётной записи её пароль не обновляет.
-
-Nginx принимает запросы на loopback по `GATEWAY_PORT`. PostgreSQL, Redis и RabbitMQ доступны по внутренней сети Docker. Подробности конфигурации, API и процессов описаны в [архитектуре](docs/architecture.md) и [документации API](docs/api.md).
-
-| Задача | Команда |
-| --- | --- |
-| Запустить только backend и Nginx | `docker compose up --build -d --wait gateway import-worker export-worker` |
-| Применить миграции к новой сборке | `docker compose up -d --build migrate-auth migrate-student migrate-event migrate-import migrate-analytics` |
-| Посмотреть состояние | `docker compose ps -a` |
-| Посмотреть журналы | `docker compose logs -f` |
-| Запустить Prometheus и Grafana | `docker compose --profile monitoring up -d prometheus grafana` |
-| Остановить сервисы | `docker compose stop` |
-
-Grafana доступна на [http://localhost:3001](http://localhost:3001). Если порт занят, задайте свободный `GRAFANA_PORT` в `.env`. Имя пользователя `admin`, пароль в `GRAFANA_ADMIN_PASSWORD`. Сервисы мониторинга по умолчанию выключены.
-
-## Совместный запуск с демоданными
-
-Команда из свежего клона создаёт изолированный проект Compose и загружает обезличенный набор.
+Для запуска понадобятся Docker и Docker Compose.
 
 ```sh
-sh scripts/start_demo.sh
+docker compose up --build -d --wait
+curl --fail http://localhost:8080/health/ready
 ```
 
-Откройте [http://localhost:8080](http://localhost:8080). Логин и пароль командного демо — `admin`. Правила повторного запуска и границы демонабора описаны в [руководстве](docs/demo-seed.md).
+Откройте [Контроль цен](http://localhost:8080/). Веб-интерфейс и API работают на одном порту. Схема API доступна в [Swagger](http://localhost:8080/docs).
 
-## Импорт
+Порт задаёт `PRICING_PORT`, часовой пояс для входных дат без смещения — `PRICING_TIMEZONE` (по умолчанию `Europe/Moscow`). Пароль PostgreSQL задаёт `PRICING_DB_PASSWORD`. Данные сохраняются в томе Docker. Для остановки сервиса используйте `docker compose down`.
 
-Разместите три книги согласно [инструкции по исходным материалам](data/source/README.md). Можно передать путь к папке с оригиналами. В интерфейсе откройте **Импорт** и по порядку загрузите студентов, мероприятия и заявки. Предпросмотр показывает ошибки до записи, экран задачи отображает ход обработки, протокол доступен в Excel.
+## Работа в приложении
 
-Для загрузки из терминала выполните следующие команды.
+1. Нажмите **Демо-данные** или откройте **Загрузки** и прикрепите три файла CSV или XLSX с ценниками, кассовыми ценами и обращениями. Колонки каждой таблицы перечислены в [схеме данных](docs/case.md).
+2. На **Обзоре** выберите набор данных и откройте проверки нужного магазина. В очереди доступны фильтры по товару, магазину, риску, статусу и актуальности.
+3. В карточке сравните цены, изучите исходные строки и обращения. Подтвердите или отклоните расхождение, при необходимости добавьте примечание. После исправления отметьте устранение. Все переходы сохраняются в истории.
+4. В **Загрузках** можно переключаться между ранее загруженными наборами и смотреть ошибки строк. Кнопка **Выгрузить Excel** скачивает отчёт для выбранного набора.
 
-```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.lock
-set -a
-source .env
-set +a
-.venv/bin/python scripts/import_sources.py data/source
+## Пример загрузки
+
+Генератор создаёт вымышленные данные по 3 магазинам, 60 товарам и 7 дням. Для генерации нужен Python 3.12.
+
+```sh
+python -m pip install -r requirements.lock
+python scripts/generate_data.py --output /tmp/price-data --seed 42
+curl -X POST http://localhost:8080/api/v1/batches \
+  -F 'labels=@/tmp/price-data/labels.xlsx' \
+  -F 'cash_prices=@/tmp/price-data/cash_prices.xlsx' \
+  -F 'complaints=@/tmp/price-data/complaints.xlsx' \
+  -F 'print_delay_minutes=120'
 ```
 
-Команда ожидает завершения каждой задачи и выводит счётчики. При нестандартном порте укажите `--base-url http://localhost:ПОРТ`. Поддерживаются исходные названия книг и суффикс `(1)`.
+В ответе возьмите `id` загрузки. Необязательный `as_of` задаётся датой и временем со смещением, например `2026-01-12T12:00:00+03:00`; без него используется последнее наблюдение во входных данных. Повторная идентичная загрузка с теми же параметрами возвращает существующий результат.
 
-## Swagger и frontend
-
-Swagger доступен через общий адрес для [Auth](http://localhost:8080/docs/auth), [Students](http://localhost:8080/docs/student), [Events](http://localhost:8080/docs/event), [Import](http://localhost:8080/docs/import) и [Analytics](http://localhost:8080/docs/analytics). Получите токен в Auth и нажмите **Authorize** в Swagger нужного сервиса. Версии OpenAPI находятся в [contracts/openapi](contracts/openapi).
-
-Для отдельной разработки интерфейса понадобятся Gateway и Node.js 22.
-
-```bash
-cd frontend
-npm ci
-API_PROXY_TARGET=http://localhost:8080 npm run dev
+```sh
+BATCH_ID='<id из ответа>'
+curl "http://localhost:8080/api/v1/batches/$BATCH_ID/summary"
+curl "http://localhost:8080/api/v1/batches/$BATCH_ID/checks?risk=high&status=open&current=true&limit=20"
+curl "http://localhost:8080/api/v1/batches/$BATCH_ID/issues"
+curl -o price-control.xlsx "http://localhost:8080/api/v1/batches/$BATCH_ID/export.xlsx"
 ```
 
-Адрес разработки [http://localhost:3000](http://localhost:3000). Переменные, типы и примеры запросов приведены в [руководстве по подключению frontend](docs/frontend-integration.md).
+Детали проверки доступны через `GET /api/v1/checks/{check_id}`. Для смены статуса отправьте `PATCH /api/v1/checks/{check_id}/status` с JSON `{"status":"confirmed","note":"Проверено"}`. Разрешены переходы `open → confirmed → resolved` и `open → dismissed`.
 
-## Тестирование
+## Проверки
 
-```bash
-.venv/bin/ruff check common services tests scripts infrastructure/python
-.venv/bin/python scripts/openapi.py --check
-.venv/bin/pytest -m 'not live'
-export GATEWAY_PORT=18080
-docker compose -p studentclub-qa up --build -d --wait
-docker compose -p studentclub-qa --profile test run --rm test
+```sh
+python -m pytest -m 'not integration'
 ```
 
-Для Playwright используйте запущенный проект `studentclub-qa`. Загрузите переменные учётной записи из `.env` и выполните команды.
+Интеграционные и браузерные тесты создают загрузки и проверки. Запустите их на отдельной базе. Node.js нужен только для браузерных тестов.
 
-```bash
-cd frontend
+```sh
+PRICING_PORT=0 docker compose -p price-control-test up --build -d --wait
+API_URL="http://$(PRICING_PORT=0 docker compose -p price-control-test port api 8080)"
+PRICING_TEST_BASE_URL="$API_URL" python -m pytest -q
 npm ci
 npx playwright install chromium
-BASE_URL=http://localhost:18080 npm run e2e
+PRICING_TEST_BASE_URL="$API_URL" npm run test:web
+PRICING_PORT=0 docker compose -p price-control-test down -v
 ```
-
-Синтетические проверки добавляют тестовые записи. Запускайте их в выделенном окружении. Для оригинальных материалов используйте отдельную пустую конфигурацию по [инструкции тестирования жюри](docs/jury-testing.md).
-
-## Структура
-
-| Каталог | Содержимое |
-| --- | --- |
-| `services/` | Пять FastAPI-сервисов, модели SQLAlchemy, миграции Alembic и unit-тесты |
-| `common/club/` | Общие HTTP-контракты, БД, проверка сессий, метрики и публикация Outbox |
-| `frontend/` | Next.js, React, TypeScript и тесты Playwright |
-| `infrastructure/` | Nginx, PostgreSQL, Prometheus и Grafana |
-| `tests/integration/`, `tests/jury/` | Живые API-проверки и проверка оригинальных материалов |
-| `contracts/` | Спецификации REST и бизнес-событий |
-| `scripts/`, `docs/` | Команды запуска и документация |
-
-Приложение использует Python 3.12, FastAPI, Pydantic, Uvicorn, PostgreSQL, SQLAlchemy 2, Alembic, RabbitMQ, Celery, Redis и openpyxl. Отчёты агрегируются запросами PostgreSQL. Формирование книг выполняется через openpyxl.
-
-[Бизнес-правила](docs/business-rules.md) · [Модель данных](docs/database.md) · [Руководство организатора](docs/user-guide.md) · [Сценарий демонстрации](docs/demo-scenario.md) · [Отчёт о реализации](docs/implementation-report.md)
-
-[Доработки бэкенда](docs/backend-completion.md) · [HTTPS и развёртывание](docs/deployment.md) · [Резервное копирование](docs/backups.md)
-
-### Графика и шрифт интерфейса
-
-Иконки Flex Solid созданы [Streamline](https://www.streamlinehq.com/) и
-распространяются по лицензии [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-
-Manrope и Unbounded распространяются по лицензии SIL Open Font License 1.1.
-Тексты лицензий находятся в [OFL-Manrope.txt](frontend/public/fonts/OFL-Manrope.txt)
-и [OFL-Unbounded.txt](frontend/public/fonts/OFL-Unbounded.txt).
