@@ -128,6 +128,269 @@ function node(tag, text, classes) {
   return element;
 }
 
+const skeletonTokens = new Map();
+
+function bone(kind = "skeleton-line") {
+  const element = node("span", undefined, `skeleton ${kind}`);
+  element.setAttribute("aria-hidden", "true");
+  return element;
+}
+
+const LOADER_DELAY_MS = 100;
+const SKELETON_DELAY_MS = 1000;
+
+function scheduleSkeleton(key, paint) {
+  const token = (skeletonTokens.get(key) ?? 0) + 1;
+  skeletonTokens.set(key, token);
+  clearTimeout(skeletonTokens.get(`${key}:timer`));
+  clearTimeout(skeletonTokens.get(`${key}:late`));
+  skeletonTokens.set(
+    `${key}:timer`,
+    setTimeout(() => {
+      if (skeletonTokens.get(key) !== token) return;
+      paint();
+    }, LOADER_DELAY_MS),
+  );
+}
+
+function schedulePending(key, showStatus, paint) {
+  const token = (skeletonTokens.get(key) ?? 0) + 1;
+  skeletonTokens.set(key, token);
+  clearTimeout(skeletonTokens.get(`${key}:timer`));
+  clearTimeout(skeletonTokens.get(`${key}:late`));
+  skeletonTokens.set(
+    `${key}:timer`,
+    setTimeout(() => {
+      if (skeletonTokens.get(key) !== token) return;
+      showStatus();
+    }, LOADER_DELAY_MS),
+  );
+  skeletonTokens.set(
+    `${key}:late`,
+    setTimeout(() => {
+      if (skeletonTokens.get(key) !== token) return;
+      paint();
+    }, SKELETON_DELAY_MS),
+  );
+}
+
+function cancelSkeleton(key) {
+  skeletonTokens.set(key, (skeletonTokens.get(key) ?? 0) + 1);
+  clearTimeout(skeletonTokens.get(`${key}:timer`));
+  clearTimeout(skeletonTokens.get(`${key}:late`));
+}
+
+function settlePending(lookupKey, controller, dismiss, ...skeletonKeys) {
+  if (state.lookups.get(lookupKey) !== controller) return;
+  const keys = skeletonKeys.length ? skeletonKeys : [lookupKey];
+  for (const key of keys) cancelSkeleton(key);
+  dismiss?.();
+}
+
+function showLoading(id, text) {
+  message(id, text);
+}
+
+function hideLoading(id, text) {
+  const target = el(id);
+  if (!target || target.textContent !== text) return;
+  message(id, "");
+}
+
+function showIncidentLoading() {
+  const result = el("incident-result");
+  if (!result) return;
+  result.replaceChildren(node("p", "Ищем группы…", "empty-state"));
+}
+
+function hideIncidentLoading() {
+  const result = el("incident-result");
+  const line = result?.firstElementChild;
+  if (
+    !line ||
+    result.childElementCount !== 1 ||
+    !line.matches("p.empty-state") ||
+    line.textContent !== "Ищем группы…"
+  ) {
+    return;
+  }
+  result.replaceChildren();
+}
+
+function metricSkeletons() {
+  return Array.from({ length: 4 }, () => {
+    const card = node("article", undefined, "metric-card");
+    card.setAttribute("aria-hidden", "true");
+    card.append(
+      bone("skeleton-line skeleton-line--short"),
+      bone("skeleton-value"),
+      bone("skeleton-line"),
+    );
+    return card;
+  });
+}
+
+function prioritySkeletons(count = 3) {
+  return Array.from({ length: count }, () => {
+    const item = node("li", undefined, "priority-item");
+    item.setAttribute("aria-hidden", "true");
+    const main = node("div", undefined, "priority-main");
+    main.append(
+      bone("skeleton-line skeleton-line--title"),
+      bone("skeleton-line"),
+      bone("skeleton-line skeleton-line--long"),
+    );
+    item.append(main, bone("skeleton-button"));
+    return item;
+  });
+}
+
+function tableSkeletons(columns, rows = 6) {
+  const fragment = document.createDocumentFragment();
+  for (let rowIndex = 0; rowIndex < rows; rowIndex += 1) {
+    const row = node("tr");
+    row.setAttribute("aria-hidden", "true");
+    for (let column = 0; column < columns; column += 1) {
+      const tableCell = node("td");
+      tableCell.append(
+        bone(column === columns - 1 ? "skeleton-dot" : "skeleton-line"),
+      );
+      row.append(tableCell);
+    }
+    fragment.append(row);
+  }
+  return fragment;
+}
+
+function heatSkeleton() {
+  const wrap = node("div", undefined, "skeleton-heat");
+  wrap.setAttribute("aria-hidden", "true");
+  for (let rowIndex = 0; rowIndex < 6; rowIndex += 1) {
+    const row = node("div", undefined, "skeleton-heat-row");
+    row.append(bone("skeleton-heat-label"));
+    for (let column = 0; column < 12; column += 1)
+      row.append(bone("skeleton-heat-cell"));
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function batchSkeletons(count = 3) {
+  return Array.from({ length: count }, () => {
+    const row = node("article", undefined, "batch-item");
+    row.setAttribute("aria-hidden", "true");
+    const summary = node("div", undefined, "batch-summary");
+    summary.append(
+      bone("skeleton-line skeleton-line--title"),
+      bone("skeleton-line"),
+      bone("skeleton-line skeleton-line--long"),
+    );
+    row.append(summary, bone("skeleton-button"));
+    return row;
+  });
+}
+
+function incidentSkeletons(count = 2) {
+  return Array.from({ length: count }, () => {
+    const block = node("section", undefined, "compare-group");
+    block.setAttribute("aria-hidden", "true");
+    block.append(
+      bone("skeleton-line skeleton-line--title"),
+      bone("skeleton-line skeleton-line--long"),
+    );
+    return block;
+  });
+}
+
+function paintMetricSkeletons() {
+  const grid = el("overview-metrics");
+  if (!grid) return;
+  grid.setAttribute("aria-busy", "true");
+  grid.replaceChildren(...metricSkeletons());
+}
+
+function paintStoreSkeletons() {
+  const body = el("store-rows");
+  if (!body) return;
+  body.setAttribute("aria-busy", "true");
+  body.replaceChildren(tableSkeletons(6, 5));
+}
+
+function paintPrioritySkeletons() {
+  const list = el("priority-list");
+  if (!list) return;
+  list.setAttribute("aria-busy", "true");
+  list.replaceChildren(...prioritySkeletons(3));
+}
+
+function paintHeatSkeletons() {
+  const board = el("heatmap");
+  if (!board) return;
+  board.setAttribute("aria-busy", "true");
+  board.replaceChildren(heatSkeleton());
+}
+
+function paintShiftSkeletons() {
+  const list = el("shift-list");
+  if (!list) return;
+  list.setAttribute("aria-busy", "true");
+  list.replaceChildren(...prioritySkeletons(2));
+}
+
+function paintIncidentSkeletons() {
+  const result = el("incident-result");
+  if (!result) return;
+  result.setAttribute("aria-busy", "true");
+  result.replaceChildren(...incidentSkeletons(2));
+}
+
+function paintCheckSkeletons() {
+  const table = el("check-rows");
+  if (!table) return;
+  table.setAttribute("aria-busy", "true");
+  table.replaceChildren(tableSkeletons(8, 6));
+}
+
+function paintImportSkeletons() {
+  const table = el("import-batches");
+  if (!table) return;
+  table.setAttribute("aria-busy", "true");
+  table.replaceChildren(...batchSkeletons(3));
+}
+
+function paintIssueSkeletons() {
+  const table = el("issue-rows");
+  if (!table) return;
+  table.setAttribute("aria-busy", "true");
+  table.replaceChildren(tableSkeletons(5, 4));
+}
+
+function paintBootSkeletons() {
+  if (state.batch) return;
+  if (state.view === "checks") {
+    message("check-empty", "");
+    paintCheckSkeletons();
+    return;
+  }
+  if (state.view === "imports") {
+    message("import-history-empty", "");
+    message("issue-empty", "");
+    paintImportSkeletons();
+    paintIssueSkeletons();
+    return;
+  }
+  message("overview-empty", "");
+  message("priority-empty", "");
+  message("heatmap-empty", "");
+  message("shift-empty", "");
+  paintMetricSkeletons();
+  paintPrioritySkeletons();
+  paintHeatSkeletons();
+  paintStoreSkeletons();
+  paintShiftSkeletons();
+  paintIncidentSkeletons();
+}
+
 function button(text, style = "ghost") {
   const element = node("button", text, `button button--${style}`);
   element.type = "button";
@@ -189,7 +452,7 @@ function rowMenu(label, items) {
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.setAttribute("aria-expanded", "false");
   trigger.innerHTML =
-    '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3.5" cy="9" r="1.35" fill="currentColor"/><circle cx="9" cy="9" r="1.35" fill="currentColor"/><circle cx="14.5" cy="9" r="1.35" fill="currentColor"/></svg>';
+    '<svg class="menu-icon" viewBox="-1 -1 16 16" aria-hidden="true"><path fill="currentColor" d="M3.5 7A1.25 1.25 0 1 1 1 7a1.25 1.25 0 0 1 2.5 0Zm4.75 0A1.25 1.25 0 1 1 7 7a1.25 1.25 0 0 1 2.5 0ZM14 7a1.25 1.25 0 1 1-2.5 0A1.25 1.25 0 0 1 14 7Z"/></svg>';
   const tip = node("span", label, "row-menu-tip");
   tip.setAttribute("role", "tooltip");
   const panel = node("div", undefined, "row-menu-panel");
@@ -266,11 +529,937 @@ function floatingControl(labelText, control) {
   const field = node("div", undefined, "floating-field");
   field.append(control, label);
   bindFloating(field);
+  if (control instanceof HTMLInputElement && control.type === "number") enhanceNumber(control);
   return field;
 }
 
 function option(value, label) {
   return new Option(label, value);
+}
+
+const selectChevron =
+  '<svg viewBox="0 0 14 14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M6.47 11.78a.75.75 0 0 0 1.06 0l4.5-4.5a.75.75 0 0 0-1.06-1.06L7.5 9.94V2.75a.75.75 0 0 0-1.5 0v7.19L2.53 6.22a.75.75 0 0 0-1.06 1.06l4.5 4.5Z"/></svg>';
+const selectCheck =
+  '<svg class="custom-select-check" viewBox="0 0 14 14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M11.78 3.22a.75.75 0 0 1 0 1.06l-5.5 5.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06L5.75 8.19l4.97-4.97a.75.75 0 0 1 1.06 0Z"/></svg>';
+
+let openSelect = null;
+
+function closeCustomSelect() {
+  if (!openSelect) return;
+  openSelect.menu.hidden = true;
+  openSelect.trigger.setAttribute("aria-expanded", "false");
+  openSelect.root.classList.remove("is-open");
+  openSelect = null;
+}
+
+function enhanceSelect(select) {
+  if (select.dataset.enhanced === "true") return;
+  select.dataset.enhanced = "true";
+  const field = select.closest(".field") || select.parentElement;
+  const labelText = [...field.childNodes]
+    .filter((item) => item.nodeType === Node.TEXT_NODE)
+    .map((item) => item.textContent.trim())
+    .filter(Boolean)
+    .join(" ");
+  for (const item of [...field.childNodes]) {
+    if (item.nodeType === Node.TEXT_NODE && item.textContent.trim()) item.remove();
+  }
+  if (field.tagName === "LABEL") field.removeAttribute("for");
+
+  const root = node("div", undefined, "custom-select");
+  const trigger = node("button", undefined, "custom-select-trigger");
+  trigger.type = "button";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  const copy = node("span", undefined, "custom-select-copy");
+  const label = node("span", labelText || "Выберите", "custom-select-label");
+  const value = node("span", "", "custom-select-value");
+  copy.append(label, value);
+  const chevron = node("span", undefined, "custom-select-chevron");
+  chevron.innerHTML = selectChevron;
+  trigger.append(copy, chevron);
+  const menu = node("div", undefined, "custom-select-menu thin-scroll");
+  menu.hidden = true;
+  menu.setAttribute("role", "listbox");
+  if (labelText) menu.setAttribute("aria-label", labelText);
+
+  select.classList.add("custom-select-native");
+  select.hidden = true;
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+  field.classList.add("custom-select-field");
+  root.append(trigger, menu);
+  select.after(root);
+
+  const refresh = () => {
+    const current = select.options[select.selectedIndex];
+    const text = current?.textContent?.trim() ?? "";
+    value.textContent = text;
+    root.classList.toggle("is-floated", Boolean(text));
+    trigger.disabled = select.disabled;
+    root.classList.toggle("is-disabled", select.disabled);
+    if (!menu.hidden) paintMenu();
+  };
+
+  function paintMenu() {
+    const active = select.selectedIndex;
+    menu.replaceChildren(
+      ...[...select.options].map((item, index) => {
+        const choice = node("button", undefined, "custom-select-option");
+        choice.type = "button";
+        choice.setAttribute("role", "option");
+        const selected = index === active;
+        choice.setAttribute("aria-selected", selected ? "true" : "false");
+        choice.classList.toggle("is-active", selected);
+        choice.append(node("span", item.textContent, "custom-select-option-text"));
+        if (selected) choice.insertAdjacentHTML("beforeend", selectCheck);
+        choice.addEventListener("click", () => {
+          select.selectedIndex = index;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          refresh();
+          closeCustomSelect();
+          trigger.focus();
+        });
+        return choice;
+      }),
+    );
+  }
+
+  function placeMenu() {
+    const rect = trigger.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 16;
+    const above = rect.top - 16;
+    const openUp = below < 180 && above > below;
+    const room = Math.max(120, Math.min(260, openUp ? above : below));
+    menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - rect.width - 12))}px`;
+    menu.style.width = `${rect.width}px`;
+    menu.style.maxHeight = `${room}px`;
+    if (openUp) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${rect.bottom + 8}px`;
+    }
+  }
+
+  function openMenu() {
+    if (select.disabled) return;
+    closeDateField();
+    closeCustomSelect();
+    paintMenu();
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    root.classList.add("is-open");
+    openSelect = { root, trigger, menu, placeMenu };
+    placeMenu();
+    menu.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+  }
+
+  trigger.addEventListener("click", () => {
+    if (trigger.getAttribute("aria-expanded") === "true") closeCustomSelect();
+    else openMenu();
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenu();
+    }
+  });
+  select.addEventListener("focus", () => trigger.focus());
+
+  const valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const disabledDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "disabled");
+  Object.defineProperty(select, "value", {
+    configurable: true,
+    get() {
+      return valueDesc.get.call(select);
+    },
+    set(next) {
+      valueDesc.set.call(select, next);
+      refresh();
+    },
+  });
+  Object.defineProperty(select, "disabled", {
+    configurable: true,
+    get() {
+      return disabledDesc.get.call(select);
+    },
+    set(next) {
+      disabledDesc.set.call(select, next);
+      refresh();
+    },
+  });
+  new MutationObserver(refresh).observe(select, { childList: true, subtree: true });
+  select._refreshCustom = refresh;
+  refresh();
+}
+
+function enhanceSelects(root = document) {
+  root.querySelectorAll("select").forEach(enhanceSelect);
+}
+
+function refreshCustomSelects(root = document) {
+  root.querySelectorAll("select").forEach((select) => select._refreshCustom?.());
+}
+
+const numberArrowUp =
+  '<svg viewBox="0 0 14 14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M7.53 2.22a.75.75 0 0 0-1.06 0l-4.5 4.5a.75.75 0 0 0 1.06 1.06L6.5 4.06v7.19a.75.75 0 0 0 1.5 0V4.06l3.47 3.72a.75.75 0 1 0 1.06-1.06l-4.5-4.5Z"/></svg>';
+const numberArrowDown =
+  '<svg viewBox="0 0 14 14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M6.47 11.78a.75.75 0 0 0 1.06 0l4.5-4.5a.75.75 0 0 0-1.06-1.06L7.5 9.94V2.75a.75.75 0 0 0-1.5 0v7.19L2.53 6.22a.75.75 0 0 0-1.06 1.06l4.5 4.5Z"/></svg>';
+
+function bumpNumber(input, direction) {
+  if (input.disabled || input.readOnly) return;
+  const previous = input.value;
+  if (input.getAttribute("step") === "any") {
+    const min = input.min === "" ? null : Number(input.min);
+    const max = input.max === "" ? null : Number(input.max);
+    const parsed = Number(input.value);
+    const current =
+      input.value.trim() === "" || !Number.isFinite(parsed) ? 0 : parsed;
+    let next = current + direction;
+    if (min !== null && Number.isFinite(min)) next = Math.max(min, next);
+    if (max !== null && Number.isFinite(max)) next = Math.min(max, next);
+    input.value = String(next);
+  } else {
+    try {
+      if (direction > 0) input.stepUp();
+      else input.stepDown();
+    } catch {
+      return;
+    }
+  }
+  if (input.value === previous) return;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function enhanceNumber(input) {
+  if (!(input instanceof HTMLInputElement) || input.type !== "number") return;
+  if (input.dataset.stepper === "true" || !input.parentNode) return;
+  const up = node("button", undefined, "number-stepper-btn");
+  const down = node("button", undefined, "number-stepper-btn");
+  for (const [button, direction] of [
+    [up, 1],
+    [down, -1],
+  ]) {
+    button.type = "button";
+    button.tabIndex = -1;
+    button.dataset.step = direction > 0 ? "up" : "down";
+    button.setAttribute("aria-label", direction > 0 ? "Увеличить" : "Уменьшить");
+    button.innerHTML = direction > 0 ? numberArrowUp : numberArrowDown;
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => bumpNumber(input, direction));
+  }
+  const controls = node("span", undefined, "number-stepper-controls");
+  controls.append(up, down);
+  const wrap = node("span", undefined, "number-stepper");
+  input.before(wrap);
+  wrap.append(input, controls);
+  input.dataset.stepper = "true";
+}
+
+function enhanceNumbers(root = document) {
+  root.querySelectorAll('input[type="number"]').forEach(enhanceNumber);
+}
+
+const dateWeekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const dateMonths = [
+  "Январь",
+  "Февраль",
+  "Март",
+  "Апрель",
+  "Май",
+  "Июнь",
+  "Июль",
+  "Август",
+  "Сентябрь",
+  "Октябрь",
+  "Ноябрь",
+  "Декабрь",
+];
+const dateMedium = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium" });
+const dateTimeShort = new Intl.DateTimeFormat("ru-RU", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const dateDayName = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+const dateCalendarIcon =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const dateChevronIcon =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3.47 5.47a.75.75 0 0 1 1.06 0L8 8.94l3.47-3.47a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 0 1-1.06 0l-4-4a.75.75 0 0 1 0-1.06Z"/></svg>';
+const dateArrowLeft =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M10.53 3.47a.75.75 0 0 1 0 1.06L7.06 8l3.47 3.47a.75.75 0 1 1-1.06 1.06l-4-4a.75.75 0 0 1 0-1.06l4-4a.75.75 0 0 1 1.06 0Z"/></svg>';
+const dateArrowRight =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5.47 3.47a.75.75 0 0 1 1.06 0l4 4a.75.75 0 0 1 0 1.06l-4 4a.75.75 0 1 1-1.06-1.06L8.94 8 5.47 4.53a.75.75 0 0 1 0-1.06Z"/></svg>';
+
+let openDateField = null;
+let dateChromeBound = false;
+let dateFieldSeq = 0;
+const dateResetForms = new WeakSet();
+
+function padDate(number) {
+  return String(number).padStart(2, "0");
+}
+
+function todayParts() {
+  const now = new Date();
+  return {
+    y: now.getFullYear(),
+    m: now.getMonth(),
+    d: now.getDate(),
+    h: now.getHours(),
+    min: now.getMinutes(),
+  };
+}
+
+function sameDay(left, right) {
+  return !!left && !!right && left.y === right.y && left.m === right.m && left.d === right.d;
+}
+
+function parseDateStamp(value, withTime) {
+  if (!value) return null;
+  const match = withTime
+    ? /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?$/.exec(value)
+    : /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]) - 1;
+  const d = Number(match[3]);
+  const h = withTime ? Number(match[4]) : 0;
+  const min = withTime ? Number(match[5]) : 0;
+  if (m < 0 || m > 11 || h > 23 || min > 59) return null;
+  const dt = new Date(y, m, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m || dt.getDate() !== d) return null;
+  return { y, m, d, h, min };
+}
+
+function dateStamp(parts, withTime) {
+  const date = `${parts.y}-${padDate(parts.m + 1)}-${padDate(parts.d)}`;
+  if (!withTime) return date;
+  return `${date}T${padDate(parts.h)}:${padDate(parts.min)}`;
+}
+
+function dateDisplay(parts, withTime) {
+  const dt = new Date(parts.y, parts.m, parts.d, parts.h || 0, parts.min || 0);
+  const date = dateMedium.format(dt);
+  if (!withTime) return date;
+  return `${date}, ${dateTimeShort.format(dt)}`;
+}
+
+function buildDateCells(year, month) {
+  const first = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const offset = (first.getDay() + 6) % 7;
+  const cells = [];
+  const prevDays = new Date(year, month, 0).getDate();
+  for (let index = offset - 1; index >= 0; index -= 1) {
+    const day = prevDays - index;
+    const dt = new Date(year, month - 1, day);
+    cells.push({ y: dt.getFullYear(), m: dt.getMonth(), d: day, outside: true });
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) cells.push({ y: year, m: month, d: day, outside: false });
+  let next = 1;
+  while (cells.length < 42) {
+    const dt = new Date(year, month + 1, next);
+    next += 1;
+    cells.push({ y: dt.getFullYear(), m: dt.getMonth(), d: dt.getDate(), outside: true });
+  }
+  return cells;
+}
+
+function closeDateField(restoreFocus = false) {
+  if (!openDateField) return;
+  const current = openDateField;
+  openDateField = null;
+  current.popover.hidden = true;
+  current.trigger.setAttribute("aria-expanded", "false");
+  current.root.classList.remove("is-open");
+  if (restoreFocus) current.trigger.focus();
+}
+
+function bindDateChrome() {
+  if (dateChromeBound) return;
+  dateChromeBound = true;
+  document.addEventListener("pointerdown", (event) => {
+    if (!openDateField) return;
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    if (openDateField.root.contains(target) || openDateField.popover.contains(target)) return;
+    closeDateField(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !openDateField) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeDateField(true);
+  });
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!openDateField) return;
+      const target = event.target;
+      if (target instanceof Node && openDateField.popover.contains(target)) return;
+      openDateField.place();
+    },
+    true,
+  );
+  window.addEventListener("resize", () => {
+    if (openDateField) openDateField.place();
+  });
+  window.visualViewport?.addEventListener("resize", () => {
+    if (openDateField) openDateField.place();
+  });
+}
+
+function dateKindOf(input) {
+  if (input.dataset.date === "datetime" || input.dataset.date === "date") return input.dataset.date;
+  if (input.type === "datetime-local") return "datetime";
+  if (input.type === "date") return "date";
+  return "";
+}
+
+function enhanceDateInput(input) {
+  if (!(input instanceof HTMLInputElement) || input.dataset.dateBound === "true") return;
+  const kind = dateKindOf(input);
+  if (!kind || !input.parentNode) return;
+  input.dataset.dateBound = "true";
+  input.dataset.date = kind;
+  const withTime = kind === "datetime";
+  const kept = input.value;
+  if (input.type !== "hidden") input.type = "hidden";
+  if (input.value !== kept) input.value = kept;
+  input.classList.add("date-field-native");
+  input.tabIndex = -1;
+  input.setAttribute("aria-hidden", "true");
+  input.autocomplete = "off";
+  try {
+    input.showPicker = () => {};
+  } catch {
+    // Prototype showPicker can be read-only; the control is hidden either way.
+  }
+
+  const field = input.closest(".field") || input.parentElement;
+  const labelText =
+    [...field.childNodes]
+      .filter((item) => item.nodeType === Node.TEXT_NODE)
+      .map((item) => item.textContent.trim())
+      .filter(Boolean)
+      .join(" ") || (withTime ? "Дата и время" : "Дата");
+  for (const item of [...field.childNodes]) {
+    if (item.nodeType === Node.TEXT_NODE) item.remove();
+  }
+  if (field.tagName === "LABEL") field.removeAttribute("for");
+  field.classList.add("date-field-host");
+
+  const uid = `date-field-${(dateFieldSeq += 1)}`;
+  const hint = withTime ? "Выберите дату и время" : "Выберите дату";
+  const root = node("div", undefined, "date-field");
+  root.dataset.mode = kind;
+  const trigger = node("button", undefined, "date-field-trigger");
+  trigger.type = "button";
+  trigger.id = `${uid}-trigger`;
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-controls", `${uid}-popover`);
+  const copy = node("span", undefined, "date-field-copy");
+  const label = node("span", labelText, "date-field-label");
+  const valueText = node("span", hint, "date-field-value is-empty");
+  copy.append(label, valueText);
+  const icon = node("span", undefined, "date-field-icon");
+  icon.innerHTML = dateCalendarIcon;
+  trigger.append(copy, icon);
+
+  const popover = node("div", undefined, "date-popover thin-scroll");
+  popover.id = `${uid}-popover`;
+  popover.hidden = true;
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-modal", "false");
+  popover.setAttribute("aria-label", withTime ? "Выбор даты и времени" : "Выбор даты");
+  const head = node("div", undefined, "date-popover-head");
+  const titleBtn = node("button", undefined, "date-popover-title");
+  titleBtn.type = "button";
+  const titleText = node("span", "", "date-popover-title-text");
+  const titleChevron = node("span", undefined, "date-popover-chevron");
+  titleChevron.innerHTML = dateChevronIcon;
+  titleBtn.append(titleText, titleChevron);
+  const nav = node("div", undefined, "date-popover-nav");
+  const prevBtn = node("button", undefined, "date-popover-arrow");
+  const nextBtn = node("button", undefined, "date-popover-arrow");
+  prevBtn.type = "button";
+  nextBtn.type = "button";
+  prevBtn.innerHTML = dateArrowLeft;
+  nextBtn.innerHTML = dateArrowRight;
+  nav.append(prevBtn, nextBtn);
+  head.append(titleBtn, nav);
+  const bodyEl = node("div", undefined, "date-popover-body");
+  const foot = node("div", undefined, "date-popover-foot");
+  let hourInput = null;
+  let minuteInput = null;
+  if (withTime) {
+    const time = node("div", undefined, "date-time");
+    const buildUnit = (caption, buttonLess, buttonMore) => {
+      const unit = node("div", undefined, "date-time-unit");
+      unit.append(node("span", caption, "date-time-caption"));
+      const control = node("div", undefined, "date-time-control");
+      const down = node("button", "−", "date-time-step");
+      const up = node("button", "+", "date-time-step");
+      down.type = "button";
+      up.type = "button";
+      down.setAttribute("aria-label", buttonLess);
+      up.setAttribute("aria-label", buttonMore);
+      const fieldInput = node("input", undefined, "date-time-value");
+      fieldInput.type = "text";
+      fieldInput.inputMode = "numeric";
+      fieldInput.maxLength = 2;
+      fieldInput.autocomplete = "off";
+      fieldInput.spellcheck = false;
+      fieldInput.setAttribute("aria-label", caption);
+      control.append(down, fieldInput, up);
+      unit.append(control);
+      return { unit, down, up, fieldInput };
+    };
+    const hour = buildUnit("Час", "Уменьшить час", "Увеличить час");
+    const minute = buildUnit("Минуты", "Уменьшить минуты", "Увеличить минуты");
+    const sep = node("span", ":", "date-time-sep");
+    sep.setAttribute("aria-hidden", "true");
+    time.append(hour.unit, sep, minute.unit);
+    foot.append(time);
+    hourInput = hour.fieldInput;
+    minuteInput = minute.fieldInput;
+    hour.down.addEventListener("click", () => stepUnit("h", -1));
+    hour.up.addEventListener("click", () => stepUnit("h", 1));
+    minute.down.addEventListener("click", () => stepUnit("min", -1));
+    minute.up.addEventListener("click", () => stepUnit("min", 1));
+    bindUnit(hourInput, "h");
+    bindUnit(minuteInput, "min");
+  }
+  const clearBtn = node("button", "Очистить", "date-popover-action");
+  const todayBtn = node("button", "Сегодня", "date-popover-action");
+  clearBtn.type = "button";
+  todayBtn.type = "button";
+  const actions = node("div", undefined, "date-popover-actions");
+  actions.append(clearBtn, todayBtn);
+  foot.append(actions);
+  popover.append(head, bodyEl, foot);
+  root.append(trigger);
+  input.after(root);
+  document.body.append(popover);
+
+  let view = "days";
+  let cursor = { y: todayParts().y, m: todayParts().m };
+  let gridFocus = null;
+  const draft = { h: todayParts().h, min: todayParts().min };
+  const valueDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  const disabledDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "disabled");
+
+  function readValue() {
+    return valueDesc.get.call(input);
+  }
+
+  function refresh() {
+    const parsed = parseDateStamp(readValue(), withTime);
+    if (parsed) {
+      valueText.textContent = dateDisplay(parsed, withTime);
+      valueText.classList.remove("is-empty");
+    } else {
+      valueText.textContent = hint;
+      valueText.classList.add("is-empty");
+    }
+    trigger.disabled = input.disabled;
+    root.classList.toggle("is-disabled", input.disabled);
+    if (input.disabled && openDateField?.root === root) closeDateField(false);
+  }
+
+  function commit(next) {
+    const value = next || "";
+    if (readValue() !== value) {
+      valueDesc.set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    refresh();
+  }
+
+  function commitDraftTime() {
+    if (!withTime) return;
+    const parsed = parseDateStamp(readValue(), true);
+    if (!parsed) return;
+    commit(dateStamp({ ...parsed, h: draft.h, min: draft.min }, true));
+  }
+
+  function readUnit(raw, max) {
+    const digits = String(raw ?? "").replace(/\D/g, "");
+    if (!digits) return null;
+    const number = Number(digits);
+    if (!Number.isInteger(number) || number < 0 || number > max) return null;
+    return number;
+  }
+
+  function applyUnit(unit) {
+    const control = unit === "h" ? hourInput : minuteInput;
+    const max = unit === "h" ? 23 : 59;
+    const next = readUnit(control.value, max);
+    if (next === null) {
+      control.value = padDate(unit === "h" ? draft.h : draft.min);
+      return;
+    }
+    if (unit === "h") draft.h = next;
+    else draft.min = next;
+    control.value = padDate(next);
+    commitDraftTime();
+  }
+
+  function stepUnit(unit, delta) {
+    applyUnit(unit);
+    if (unit === "h") draft.h = (draft.h + delta + 24) % 24;
+    else draft.min = (draft.min + delta + 60) % 60;
+    if (hourInput) hourInput.value = padDate(draft.h);
+    if (minuteInput) minuteInput.value = padDate(draft.min);
+    commitDraftTime();
+  }
+
+  function bindUnit(control, unit) {
+    control.addEventListener("beforeinput", (event) => {
+      if (event.inputType === "insertText" && event.data && /\D/.test(event.data)) event.preventDefault();
+    });
+    control.addEventListener("input", () => {
+      control.value = control.value.replace(/\D/g, "").slice(0, 2);
+      if (control.value.length === 2) applyUnit(unit);
+    });
+    control.addEventListener("blur", () => applyUnit(unit));
+    control.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applyUnit(unit);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        stepUnit(unit, 1);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        stepUnit(unit, -1);
+      }
+    });
+  }
+
+  function syncTimeInputs() {
+    if (!hourInput) return;
+    if (document.activeElement !== hourInput) hourInput.value = padDate(draft.h);
+    if (document.activeElement !== minuteInput) minuteInput.value = padDate(draft.min);
+  }
+
+  function placePopover() {
+    if (!trigger.isConnected) {
+      closeDateField(false);
+      return;
+    }
+    const margin = 12;
+    const rect = trigger.getBoundingClientRect();
+    const width = popover.offsetWidth || 320;
+    const height = popover.offsetHeight || 360;
+    let left = rect.left;
+    const maxLeft = window.innerWidth - margin - width;
+    if (left > maxLeft) left = Math.max(margin, maxLeft);
+    if (left < margin) left = margin;
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    let top = rect.bottom + 8;
+    if (height > spaceBelow && spaceAbove > spaceBelow) top = rect.top - 8 - height;
+    if (top < margin) top = margin;
+    if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - margin - height);
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  }
+
+  function focusInside() {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      popover.contains(active) &&
+      !active.closest("[hidden]") &&
+      active.tabIndex >= 0
+    ) {
+      return;
+    }
+    if (view === "days") popover.querySelector(".date-day.is-roving")?.focus();
+    else titleBtn.focus();
+  }
+
+  function paint(options = {}) {
+    const parsed = parseDateStamp(readValue(), withTime);
+    const today = todayParts();
+    const yearBlock = Math.floor(cursor.y / 12) * 12;
+    if (view === "years") titleText.textContent = `${yearBlock}–${yearBlock + 11}`;
+    else if (view === "months") titleText.textContent = String(cursor.y);
+    else titleText.textContent = `${dateMonths[cursor.m]} ${cursor.y}`;
+    titleBtn.classList.toggle("is-lifted", view !== "days");
+    const labels =
+      view === "months"
+        ? ["Предыдущий год", "Следующий год"]
+        : view === "years"
+          ? ["Более ранние годы", "Более поздние годы"]
+          : ["Предыдущий месяц", "Следующий месяц"];
+    prevBtn.setAttribute("aria-label", labels[0]);
+    nextBtn.setAttribute("aria-label", labels[1]);
+    foot.hidden = view !== "days";
+    bodyEl.replaceChildren();
+    if (view === "days") {
+      const weekdays = node("div", undefined, "date-weekdays");
+      for (const name of dateWeekdays) weekdays.append(node("span", name, "date-weekday"));
+      const grid = node("div", undefined, "date-grid");
+      const focusDay = gridFocus || (parsed ? { y: parsed.y, m: parsed.m, d: parsed.d } : today);
+      for (const cell of buildDateCells(cursor.y, cursor.m)) {
+        const day = node("button", String(cell.d), "date-day");
+        day.type = "button";
+        const selected = parsed && sameDay(parsed, cell);
+        const roving = sameDay(focusDay, cell);
+        const todayCell = sameDay(today, cell);
+        day.classList.toggle("is-outside", cell.outside);
+        day.classList.toggle("is-selected", selected);
+        day.classList.toggle("is-today", todayCell);
+        day.classList.toggle("is-roving", roving);
+        day.tabIndex = roving ? 0 : -1;
+        day.setAttribute("aria-pressed", selected ? "true" : "false");
+        day.setAttribute(
+          "aria-label",
+          dateDayName.format(new Date(cell.y, cell.m, cell.d)),
+        );
+        if (todayCell) day.setAttribute("aria-current", "date");
+        day.addEventListener("click", () => pickDay(cell));
+        grid.append(day);
+      }
+      bodyEl.append(weekdays, grid);
+      syncTimeInputs();
+    } else if (view === "months") {
+      const grid = node("div", undefined, "date-choice-grid");
+      dateMonths.forEach((name, index) => {
+        const choice = node("button", name.slice(0, 3), "date-choice");
+        choice.type = "button";
+        choice.classList.toggle("is-selected", cursor.m === index);
+        choice.setAttribute("aria-pressed", cursor.m === index ? "true" : "false");
+        choice.addEventListener("click", () => {
+          cursor = { y: cursor.y, m: index };
+          view = "days";
+          paint();
+        });
+        grid.append(choice);
+      });
+      bodyEl.append(grid);
+    } else {
+      const grid = node("div", undefined, "date-choice-grid");
+      for (let offset = 0; offset < 12; offset += 1) {
+        const year = yearBlock + offset;
+        const choice = node("button", String(year), "date-choice");
+        choice.type = "button";
+        choice.classList.toggle("is-selected", cursor.y === year);
+        choice.setAttribute("aria-pressed", cursor.y === year ? "true" : "false");
+        choice.addEventListener("click", () => {
+          cursor = { y: year, m: cursor.m };
+          view = "months";
+          paint();
+        });
+        grid.append(choice);
+      }
+      bodyEl.append(grid);
+    }
+    if (!popover.hidden) placePopover();
+    if (!popover.hidden && options.focus !== false) focusInside();
+  }
+
+  function shift(delta) {
+    if (view === "days") {
+      const dt = new Date(cursor.y, cursor.m + delta, 1);
+      cursor = { y: dt.getFullYear(), m: dt.getMonth() };
+    } else if (view === "months") cursor = { y: cursor.y + delta, m: cursor.m };
+    else cursor = { y: cursor.y + delta * 12, m: cursor.m };
+    paint();
+  }
+
+  function moveFocus(deltaMonths, deltaDays) {
+    const base = gridFocus || todayParts();
+    const dt = new Date(base.y, base.m + deltaMonths, base.d + deltaDays);
+    gridFocus = { y: dt.getFullYear(), m: dt.getMonth(), d: dt.getDate() };
+    cursor = { y: gridFocus.y, m: gridFocus.m };
+    view = "days";
+    paint();
+  }
+
+  function pickDay(cell) {
+    gridFocus = { y: cell.y, m: cell.m, d: cell.d };
+    cursor = { y: cell.y, m: cell.m };
+    commit(dateStamp({ y: cell.y, m: cell.m, d: cell.d, h: draft.h, min: draft.min }, withTime));
+    if (!withTime) {
+      closeDateField(true);
+      return;
+    }
+    paint({ focus: false });
+    hourInput?.focus();
+    hourInput?.select();
+  }
+
+  function openPopover() {
+    if (input.disabled || openDateField?.root === root) return;
+    closeDateField(false);
+    closeCustomSelect();
+    closeRowMenu();
+    closeWidgetMenu();
+    const parsed = parseDateStamp(readValue(), withTime);
+    const now = todayParts();
+    if (parsed) {
+      cursor = { y: parsed.y, m: parsed.m };
+      draft.h = parsed.h;
+      draft.min = parsed.min;
+      gridFocus = { y: parsed.y, m: parsed.m, d: parsed.d };
+    } else {
+      cursor = { y: now.y, m: now.m };
+      draft.h = now.h;
+      draft.min = now.min;
+      gridFocus = { y: now.y, m: now.m, d: now.d };
+    }
+    view = "days";
+    popover.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    root.classList.add("is-open");
+    openDateField = { root, trigger, popover, place: placePopover };
+    paint();
+  }
+
+  titleBtn.addEventListener("click", () => {
+    view = view === "days" ? "months" : view === "months" ? "years" : "days";
+    paint();
+  });
+  prevBtn.addEventListener("click", () => shift(-1));
+  nextBtn.addEventListener("click", () => shift(1));
+  clearBtn.addEventListener("click", () => {
+    const now = todayParts();
+    draft.h = now.h;
+    draft.min = now.min;
+    commit("");
+    closeDateField(true);
+  });
+  todayBtn.addEventListener("click", () => {
+    const now = todayParts();
+    cursor = { y: now.y, m: now.m };
+    gridFocus = { y: now.y, m: now.m, d: now.d };
+    view = "days";
+    if (withTime) {
+      draft.h = now.h;
+      draft.min = now.min;
+    }
+    commit(dateStamp(now, withTime));
+    if (!withTime) {
+      closeDateField(true);
+      return;
+    }
+    paint({ focus: false });
+    hourInput?.focus();
+    hourInput?.select();
+  });
+  trigger.addEventListener("click", () => {
+    if (trigger.getAttribute("aria-expanded") === "true") closeDateField(false);
+    else openPopover();
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (trigger.getAttribute("aria-expanded") !== "true") openPopover();
+    }
+  });
+  bodyEl.addEventListener("keydown", (event) => {
+    if (!(event.target instanceof HTMLElement) || !event.target.classList.contains("date-day")) return;
+    if (event.key === "ArrowLeft") moveFocus(0, -1);
+    else if (event.key === "ArrowRight") moveFocus(0, 1);
+    else if (event.key === "ArrowUp") moveFocus(0, -7);
+    else if (event.key === "ArrowDown") moveFocus(0, 7);
+    else if (event.key === "PageUp") moveFocus(event.shiftKey ? -12 : -1, 0);
+    else if (event.key === "PageDown") moveFocus(event.shiftKey ? 12 : 1, 0);
+    else if (event.key === "Home") {
+      const base = gridFocus || todayParts();
+      gridFocus = { y: base.y, m: base.m, d: 1 };
+      cursor = { y: base.y, m: base.m };
+      view = "days";
+      paint();
+    } else if (event.key === "End") {
+      const base = gridFocus || todayParts();
+      const last = new Date(base.y, base.m + 1, 0).getDate();
+      gridFocus = { y: base.y, m: base.m, d: last };
+      cursor = { y: base.y, m: base.m };
+      view = "days";
+      paint();
+    } else return;
+    event.preventDefault();
+  });
+  popover.addEventListener("mousedown", (event) => {
+    if (event.target instanceof HTMLInputElement) return;
+    event.preventDefault();
+  });
+  popover.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const items = [...popover.querySelectorAll("button, input")].filter((item) => {
+      if (item.disabled || item.tabIndex < 0) return false;
+      return !item.closest("[hidden]");
+    });
+    if (!items.length) return;
+    const first = items[0];
+    const last = items.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
+  const form = input.form;
+  if (form && !dateResetForms.has(form)) {
+    dateResetForms.add(form);
+    form.addEventListener("reset", () => {
+      setTimeout(() => {
+        if (openDateField && form.contains(openDateField.trigger)) closeDateField(false);
+        form.querySelectorAll("input[data-date]").forEach((item) => item._refreshDate?.());
+      }, 0);
+    });
+  }
+
+  Object.defineProperty(input, "value", {
+    configurable: true,
+    get() {
+      return valueDesc.get.call(input);
+    },
+    set(next) {
+      valueDesc.set.call(input, next == null ? "" : String(next));
+      refresh();
+    },
+  });
+  Object.defineProperty(input, "disabled", {
+    configurable: true,
+    get() {
+      return disabledDesc.get.call(input);
+    },
+    set(next) {
+      disabledDesc.set.call(input, next);
+      refresh();
+    },
+  });
+  input._refreshDate = refresh;
+  bindDateChrome();
+  refresh();
+}
+
+function enhanceDateInputs(root = document) {
+  root
+    .querySelectorAll('input[data-date], input[type="date"], input[type="datetime-local"]')
+    .forEach(enhanceDateInput);
+}
+
+function refreshDateFields(root = document) {
+  root.querySelectorAll("input[data-date]").forEach((item) => item._refreshDate?.());
 }
 
 function bubble(value, names) {
@@ -457,6 +1646,7 @@ function renderBatchSelect() {
 
 function renderView() {
   closeRowMenu();
+  closeDateField();
   for (const view of views) el(`view-${view}`).hidden = view !== state.view;
   for (const item of navItems) {
     const active = item.dataset.view === state.view;
@@ -515,8 +1705,9 @@ function metric(label, value, description) {
 }
 
 function renderOverview(summary) {
-  el("overview-metrics").replaceChildren();
-  el("store-rows").replaceChildren();
+  cancelSkeleton("boot");
+  cancelSkeleton("metrics");
+  cancelSkeleton("stores");
   if (el("store-count"))
     el("store-count").textContent = summary
       ? integer.format(summary.stores.length)
@@ -526,14 +1717,33 @@ function renderOverview(summary) {
     : "";
   message("overview-scope", date);
   if (!summary) {
+    if (state.batch) {
+      message("overview-empty", "");
+      schedulePending(
+        "metrics",
+        () => showLoading("overview-empty", "Загружаем показатели…"),
+        () => {
+          hideLoading("overview-empty", "Загружаем показатели…");
+          paintMetricSkeletons();
+          paintStoreSkeletons();
+        },
+      );
+      return;
+    }
+    el("overview-metrics").replaceChildren();
+    el("overview-metrics").removeAttribute("aria-busy");
+    el("store-rows").replaceChildren();
+    el("store-rows").removeAttribute("aria-busy");
     message(
       "overview-empty",
-      state.batch
-        ? "Загружаем показатели…"
-        : "Загрузите файлы или откройте демо, чтобы увидеть показатели.",
+      "Загрузите файлы или откройте демо, чтобы увидеть показатели.",
     );
     return;
   }
+  el("overview-metrics").replaceChildren();
+  el("overview-metrics").removeAttribute("aria-busy");
+  el("store-rows").replaceChildren();
+  el("store-rows").removeAttribute("aria-busy");
 
   const decimalOrDash = (value, formatter) =>
     value === null ? "—" : formatter.format(value);
@@ -646,10 +1856,23 @@ async function loadSummary() {
     loadIncidents();
   } catch (error) {
     if (activeLookup("summary", controller)) {
+      cancelSkeleton("metrics");
+      cancelSkeleton("stores");
+      el("overview-metrics").replaceChildren();
+      el("overview-metrics").removeAttribute("aria-busy");
+      el("store-rows").replaceChildren();
+      el("store-rows").removeAttribute("aria-busy");
       message("overview-empty", error.message);
       message("global-error", error.message);
     }
   } finally {
+    settlePending(
+      "summary",
+      controller,
+      () => hideLoading("overview-empty", "Загружаем показатели…"),
+      "metrics",
+      "stores",
+    );
     if (activeLookup("summary", controller))
       el("overview-metrics").removeAttribute("aria-busy");
   }
@@ -716,11 +1939,24 @@ async function loadChecks({ preserve = false } = {}) {
   pagination("check", null);
   if (!preserve) table.replaceChildren();
   if (!state.batch) {
+    cancelSkeleton("checks");
     message("check-empty", "Выберите загрузку, чтобы увидеть проверки.");
     return;
   }
   const controller = startLookup("checks");
-  if (!preserve) message("check-empty", "Загружаем проверки…");
+  if (!preserve) {
+    message("check-empty", "");
+    schedulePending(
+      "checks",
+      () => showLoading("check-empty", "Загружаем проверки…"),
+      () => {
+        hideLoading("check-empty", "Загружаем проверки…");
+        paintCheckSkeletons();
+      },
+    );
+  } else {
+    cancelSkeleton("checks");
+  }
   table.setAttribute("aria-busy", "true");
   const query = new URLSearchParams({
     offset: state.checkOffset,
@@ -738,6 +1974,7 @@ async function loadChecks({ preserve = false } = {}) {
       signal: controller.signal,
     });
     if (!activeLookup("checks", controller)) return;
+    cancelSkeleton("checks");
     if (!body.items.length && body.total && state.checkOffset) {
       state.checkOffset = Math.floor((body.total - 1) / pageSize) * pageSize;
       return loadChecks();
@@ -756,10 +1993,14 @@ async function loadChecks({ preserve = false } = {}) {
       el("check-count").textContent = integer.format(body.total);
   } catch (error) {
     if (activeLookup("checks", controller)) {
+      cancelSkeleton("checks");
       table.replaceChildren();
       message("check-empty", error.message);
     }
   } finally {
+    settlePending("checks", controller, () =>
+      hideLoading("check-empty", "Загружаем проверки…"),
+    );
     if (activeLookup("checks", controller)) table.removeAttribute("aria-busy");
   }
 }
@@ -769,12 +2010,14 @@ async function loadIssues() {
   table.replaceChildren();
   pagination("issue", null);
   if (!state.batch) {
+    cancelSkeleton("issues");
     message("issue-empty", "Выберите загрузку, чтобы увидеть ошибки строк.");
     return;
   }
   const controller = startLookup("issues");
   table.setAttribute("aria-busy", "true");
-  message("issue-empty", "Загружаем ошибки строк…");
+  message("issue-empty", "");
+  scheduleSkeleton("issues", paintIssueSkeletons);
 
   try {
     const { body } = await request(
@@ -782,6 +2025,7 @@ async function loadIssues() {
       { signal: controller.signal },
     );
     if (!activeLookup("issues", controller)) return;
+    cancelSkeleton("issues");
     table.replaceChildren(
       ...body.items.map((item) => {
         const row = node("tr");
@@ -817,8 +2061,11 @@ async function loadIssues() {
     if (el("issue-count"))
       el("issue-count").textContent = integer.format(body.total);
   } catch (error) {
-    if (activeLookup("issues", controller))
+    if (activeLookup("issues", controller)) {
+      cancelSkeleton("issues");
+      table.replaceChildren();
       message("issue-empty", error.message);
+    }
   } finally {
     if (activeLookup("issues", controller)) table.removeAttribute("aria-busy");
   }
@@ -861,8 +2108,15 @@ async function loadImportHistory() {
   const controller = startLookup("imports");
   pagination("import", null);
   table.setAttribute("aria-busy", "true");
-  if (!table.children.length)
-    message("import-history-empty", "Загружаем историю импортов…");
+  message("import-history-empty", "");
+  schedulePending(
+    "imports",
+    () => showLoading("import-history-empty", "Загружаем историю импортов…"),
+    () => {
+      hideLoading("import-history-empty", "Загружаем историю импортов…");
+      paintImportSkeletons();
+    },
+  );
 
   try {
     const { body } = await request(
@@ -870,6 +2124,7 @@ async function loadImportHistory() {
       { signal: controller.signal },
     );
     if (!activeLookup("imports", controller)) return;
+    cancelSkeleton("imports");
     for (const batch of body.items) state.batches.set(batch.id, batch);
     table.replaceChildren(...body.items.map(renderImport));
     message(
@@ -880,9 +2135,15 @@ async function loadImportHistory() {
     if (el("import-count"))
       el("import-count").textContent = integer.format(body.total);
   } catch (error) {
-    if (activeLookup("imports", controller))
+    if (activeLookup("imports", controller)) {
+      cancelSkeleton("imports");
+      table.replaceChildren();
       message("import-history-empty", error.message);
+    }
   } finally {
+    settlePending("imports", controller, () =>
+      hideLoading("import-history-empty", "Загружаем историю импортов…"),
+    );
     if (activeLookup("imports", controller)) table.removeAttribute("aria-busy");
   }
 }
@@ -1445,24 +2706,37 @@ async function loadPriority() {
   const list = el("priority-list");
   const empty = el("priority-empty");
   if (!list || !empty) return;
-  list.replaceChildren();
   if (!state.batch || !state.priorityStore) {
+    cancelSkeleton("priority");
+    list.replaceChildren();
+    list.removeAttribute("aria-busy");
     empty.hidden = false;
     empty.textContent = state.batch
       ? "Выберите магазин, чтобы увидеть очередь."
       : "Загрузите данные, чтобы увидеть очередь.";
     return;
   }
-  empty.hidden = false;
-  empty.textContent = "Загружаем очередь…";
+  empty.hidden = true;
+  hideLoading("priority-empty", "Загружаем очередь…");
   const controller = startLookup("priority");
+  schedulePending(
+    "priority",
+    () => showLoading("priority-empty", "Загружаем очередь…"),
+    () => {
+      hideLoading("priority-empty", "Загружаем очередь…");
+      paintPrioritySkeletons();
+    },
+  );
   try {
     const query = new URLSearchParams({ store_id: state.priorityStore });
     const { body } = await request(batchPath(`/priority?${query}`), {
       signal: controller.signal,
     });
     if (!activeLookup("priority", controller)) return;
+    cancelSkeleton("priority");
+    list.removeAttribute("aria-busy");
     if (!body.length) {
+      list.replaceChildren();
       empty.hidden = false;
       empty.textContent = "Нет актуальных незакрытых проверок для этого магазина.";
       return;
@@ -1472,9 +2746,16 @@ async function loadPriority() {
   } catch (error) {
     if (error.name === "AbortError") return;
     if (activeLookup("priority", controller)) {
+      cancelSkeleton("priority");
+      list.replaceChildren();
+      list.removeAttribute("aria-busy");
       empty.hidden = false;
       empty.textContent = error.message;
     }
+  } finally {
+    settlePending("priority", controller, () =>
+      hideLoading("priority-empty", "Загружаем очередь…"),
+    );
   }
 }
 
@@ -1618,29 +2899,48 @@ async function loadHeatmap() {
   const empty = el("heatmap-empty");
   const board = el("heatmap");
   if (!empty || !board) return;
-  board.replaceChildren();
   if (!state.batch) {
+    cancelSkeleton("heatmap");
+    board.replaceChildren();
+    board.removeAttribute("aria-busy");
     empty.hidden = false;
     empty.textContent = "Загрузите данные, чтобы увидеть карту.";
     return;
   }
-  empty.hidden = false;
-  empty.textContent = "Загружаем карту…";
+  empty.hidden = true;
+  hideLoading("heatmap-empty", "Загружаем карту…");
   const controller = startLookup("heatmap");
+  schedulePending(
+    "heatmap",
+    () => showLoading("heatmap-empty", "Загружаем карту…"),
+    () => {
+      hideLoading("heatmap-empty", "Загружаем карту…");
+      paintHeatSkeletons();
+    },
+  );
   try {
     const path = state.heatMode === "quality" ? "/quality" : "/heatmap";
     const { body } = await request(batchPath(path), { signal: controller.signal });
     if (!activeLookup("heatmap", controller)) return;
+    cancelSkeleton("heatmap");
+    board.removeAttribute("aria-busy");
     renderHeatmap(body);
   } catch (error) {
     if (error.name === "AbortError") return;
     if (activeLookup("heatmap", controller)) {
+      cancelSkeleton("heatmap");
+      board.replaceChildren();
+      board.removeAttribute("aria-busy");
       empty.hidden = false;
       empty.replaceChildren(document.createTextNode(`${error.message} `));
       const retry = button("Повторить", "secondary");
       retry.addEventListener("click", () => loadHeatmap());
       empty.append(retry);
     }
+  } finally {
+    settlePending("heatmap", controller, () =>
+      hideLoading("heatmap-empty", "Загружаем карту…"),
+    );
   }
 }
 
@@ -1929,22 +3229,34 @@ async function loadShift() {
   const empty = el("shift-empty");
   const note = el("shift-note");
   if (!list || !empty) return;
-  list.replaceChildren();
   if (note) note.hidden = true;
   const storeId = el("shift-store")?.value || state.shiftStore;
   if (!state.batch || !storeId) {
+    cancelSkeleton("shift");
+    list.replaceChildren();
+    list.removeAttribute("aria-busy");
     empty.hidden = false;
     empty.textContent = "Выберите магазин и составьте план.";
     return;
   }
-  empty.hidden = false;
-  empty.textContent = "Собираем план…";
+  empty.hidden = true;
+  hideLoading("shift-empty", "Собираем план…");
   const limit = Math.min(100, Math.max(1, Number(el("shift-limit")?.value || 10)));
   const controller = startLookup("shift");
+  schedulePending(
+    "shift",
+    () => showLoading("shift-empty", "Собираем план…"),
+    () => {
+      hideLoading("shift-empty", "Собираем план…");
+      paintShiftSkeletons();
+    },
+  );
   try {
     const query = new URLSearchParams({ store_id: storeId, limit: String(limit) });
     const { body } = await request(batchPath(`/shift-plan?${query}`), { signal: controller.signal });
     if (!activeLookup("shift", controller)) return;
+    cancelSkeleton("shift");
+    list.removeAttribute("aria-busy");
     if (el("shift-rule")) el("shift-rule").textContent = body.rule;
     if (note) {
       note.hidden = false;
@@ -1953,6 +3265,7 @@ async function loadShift() {
         : `В плане ${body.items.length} из ${body.available} подходящих позиций.`;
     }
     if (!body.items.length) {
+      list.replaceChildren();
       empty.hidden = false;
       empty.textContent = body.note || "Нет подходящих проверок.";
       return;
@@ -1962,12 +3275,19 @@ async function loadShift() {
   } catch (error) {
     if (error.name === "AbortError") return;
     if (activeLookup("shift", controller)) {
+      cancelSkeleton("shift");
+      list.replaceChildren();
+      list.removeAttribute("aria-busy");
       empty.hidden = false;
       empty.textContent = error.message;
       const retry = button("Повторить", "secondary");
       retry.addEventListener("click", () => loadShift());
       empty.append(document.createTextNode(" "), retry);
     }
+  } finally {
+    settlePending("shift", controller, () =>
+      hideLoading("shift-empty", "Собираем план…"),
+    );
   }
 }
 
@@ -1985,10 +3305,12 @@ async function loadIncidents() {
   const result = el("incident-result");
   if (!result) return;
   if (!state.batch) {
+    cancelSkeleton("incidents");
     result.replaceChildren(node("p", "Выберите загрузку.", "empty-state"));
+    result.removeAttribute("aria-busy");
     return;
   }
-  result.replaceChildren(node("p", "Ищем группы…", "empty-state"));
+  hideIncidentLoading();
   const query = new URLSearchParams();
   const storeId = el("incident-store")?.value;
   const dateFrom = el("incident-from")?.value;
@@ -1997,17 +3319,31 @@ async function loadIncidents() {
   if (dateFrom) query.set("date_from", dateFrom);
   if (dateTo) query.set("date_to", dateTo);
   const controller = startLookup("incidents");
+  schedulePending(
+    "incidents",
+    showIncidentLoading,
+    () => {
+      hideIncidentLoading();
+      paintIncidentSkeletons();
+    },
+  );
   try {
     const { body } = await request(batchPath(`/incidents?${query}`), { signal: controller.signal });
     if (!activeLookup("incidents", controller)) return;
+    cancelSkeleton("incidents");
+    result.removeAttribute("aria-busy");
     renderIncidents(body, query);
   } catch (error) {
     if (error.name === "AbortError") return;
     if (activeLookup("incidents", controller)) {
+      cancelSkeleton("incidents");
+      result.removeAttribute("aria-busy");
       const retry = button("Повторить", "secondary");
       retry.addEventListener("click", () => loadIncidents());
       result.replaceChildren(node("p", error.message, "inline-error"), retry);
     }
+  } finally {
+    settlePending("incidents", controller, hideIncidentLoading);
   }
 }
 
@@ -2043,6 +3379,7 @@ function renderIncidents(body, query) {
 async function openIncident(id, query) {
   const result = el("incident-result");
   const controller = startLookup("incidents");
+  cancelSkeleton("incidents");
   try {
     const { body } = await request(batchPath(`/incidents/${encodeURIComponent(id)}?${query}`), {
       signal: controller.signal,
@@ -2079,13 +3416,174 @@ async function openIncident(id, query) {
   }
 }
 
+const widgetCatalog = [
+  ["metrics", "Показатели"],
+  ["priority", "Что проверить первым"],
+  ["shift", "План на смену"],
+  ["heatmap", "Карта рисков"],
+  ["incidents", "Массовые инциденты"],
+  ["compare", "Сравнение загрузок"],
+  ["stores", "Где нужна проверка"],
+];
+
+function readWidgets() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("price-control.widgets") || "null");
+    const known = new Set(widgetCatalog.map(([id]) => id));
+    if (Array.isArray(parsed) && parsed.every((id) => known.has(id))) return parsed;
+  } catch {
+    // Keep the full dashboard when storage is unavailable.
+  }
+  return widgetCatalog.map(([id]) => id);
+}
+
+function writeWidgets(ids) {
+  try {
+    localStorage.setItem("price-control.widgets", JSON.stringify(ids));
+  } catch {
+    // The current view still updates even if the browser blocks storage.
+  }
+}
+
+function closeWidgetMenu() {
+  const menu = el("widget-menu");
+  const button = el("add-widget");
+  if (menu) menu.hidden = true;
+  if (button) button.setAttribute("aria-expanded", "false");
+}
+
+function paintWidgets(active) {
+  const chosen = new Set(active);
+  document.querySelectorAll(".widget").forEach((widget) => {
+    widget.hidden = !chosen.has(widget.dataset.widget);
+  });
+  const empty = el("widgets-empty");
+  if (empty) empty.hidden = active.length > 0;
+  const menu = el("widget-menu");
+  if (!menu) return;
+  menu.replaceChildren();
+  const missing = widgetCatalog.filter(([id]) => !chosen.has(id));
+  if (!missing.length) {
+    menu.append(node("p", "Все виджеты уже на обзоре.", "widget-menu-note"));
+    return;
+  }
+  for (const [id, label] of missing) {
+    const item = node("button", label, "widget-menu-item");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    item.addEventListener("click", () => addWidget(id));
+    menu.append(item);
+  }
+}
+
+function addWidget(id) {
+  const current = new Set(readWidgets());
+  current.add(id);
+  const ordered = widgetCatalog.map(([key]) => key).filter((key) => current.has(key));
+  writeWidgets(ordered);
+  paintWidgets(ordered);
+  closeWidgetMenu();
+}
+
+function bindDashboard() {
+  const button = el("add-widget");
+  const menu = el("widget-menu");
+  paintWidgets(readWidgets());
+  if (!button || !menu) return;
+  button.addEventListener("click", () => {
+    const open = button.getAttribute("aria-expanded") === "true";
+    if (open) {
+      closeWidgetMenu();
+      return;
+    }
+    paintWidgets(readWidgets());
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+  });
+  document.querySelectorAll("[data-remove-widget]").forEach((control) => {
+    control.addEventListener("click", () => {
+      const next = readWidgets().filter((id) => id !== control.dataset.removeWidget);
+      writeWidgets(next);
+      paintWidgets(next);
+    });
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (menu.hidden) return;
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    if (button.contains(target) || menu.contains(target)) return;
+    closeWidgetMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || menu.hidden) return;
+    event.preventDefault();
+    closeWidgetMenu();
+    button.focus();
+  });
+}
+
+function syncFileField(field) {
+  const input = field.querySelector('input[type="file"]');
+  const name = field.querySelector(".file-name");
+  if (!input || !name) return;
+  const file = input.files?.[0];
+  name.textContent = file ? file.name : "Файл не выбран";
+  name.classList.toggle("is-empty", !file);
+}
+
+function bindFileFields(root = document) {
+  root.querySelectorAll(".file-field").forEach((field) => {
+    if (field.dataset.bound === "true") return;
+    field.dataset.bound = "true";
+    field.querySelector('input[type="file"]')?.addEventListener("change", () => {
+      syncFileField(field);
+    });
+    syncFileField(field);
+  });
+}
+
 function bindActions() {
+  bindDashboard();
   bindFloatingFields();
+  bindFileFields();
+  enhanceSelects();
+  enhanceDateInputs();
+  enhanceNumbers();
   for (const form of [filterForm, uploadForm]) {
     form.addEventListener("reset", () => {
-      setTimeout(() => bindFloatingFields(form), 0);
+      setTimeout(() => {
+        bindFloatingFields(form);
+        refreshCustomSelects(form);
+        refreshDateFields(form);
+        form.querySelectorAll(".file-field").forEach(syncFileField);
+      }, 0);
     });
   }
+  document.addEventListener("pointerdown", (event) => {
+    if (!openSelect) return;
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    if (openSelect.root.contains(target)) return;
+    closeCustomSelect();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !openSelect) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = openSelect.trigger;
+    closeCustomSelect();
+    trigger.focus();
+  });
+  document.addEventListener(
+    "scroll",
+    () => {
+      if (openSelect) openSelect.placeMenu();
+    },
+    true,
+  );
+  window.addEventListener("resize", () => {
+    if (openSelect) openSelect.placeMenu();
+  });
   document.addEventListener("pointerdown", (event) => {
     if (!openMenu) return;
     const target = event.target;
@@ -2194,8 +3692,10 @@ async function initialize() {
   renderView();
   setMutationBusy(true);
   connection("loading", "Подключаемся");
+  scheduleSkeleton("boot", paintBootSkeletons);
   try {
     const batch = await loadLatestBatches(rememberedBatch());
+    cancelSkeleton("boot");
     setBatch(batch);
     if (state.view === "imports") {
       loadImportHistory();
@@ -2203,6 +3703,7 @@ async function initialize() {
     }
     connection("ready", "Сервис доступен");
   } catch (error) {
+    cancelSkeleton("boot");
     renderBatchSelect();
     renderOverview(null);
     connection("error", "Нет связи");
