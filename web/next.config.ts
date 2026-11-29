@@ -8,9 +8,6 @@ const nextConfig: NextConfig = {
     if (!origin) return [];
     return [
       { source: "/api/:path*", destination: `${origin}/api/:path*` },
-      { source: "/docs", destination: `${origin}/docs` },
-      { source: "/docs/:path*", destination: `${origin}/docs/:path*` },
-      { source: "/openapi.json", destination: `${origin}/openapi.json` },
       { source: "/health/:path*", destination: `${origin}/health/:path*` },
     ];
   },

@@ -249,9 +249,6 @@ def wait_job(client, job_id, timeout=40):
 
 
 def test_async_import_matches_sync_batch(client):
-    schema = client.get("/openapi.json")
-    assert schema.status_code == 200
-    assert "/api/v1/import-jobs" in schema.json()["paths"]
     store = "job-" + uuid4().hex
     files = sample(store)
     data = {"as_of": "2026-04-01T09:30:00Z", "print_delay_minutes": "120"}

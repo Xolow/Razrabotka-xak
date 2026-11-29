@@ -566,6 +566,9 @@ def create_app(database_url: str | None = None, timezone: str | None = None) -> 
         version="1.1.0",
         lifespan=lifespan,
         redirect_slashes=False,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     app.include_router(router)
     app.include_router(demo_router)
