@@ -95,6 +95,8 @@ const state = {
   detailTrigger: null,
   detailVersion: 0,
   mutating: false,
+  day: null,
+  priorityStore: "",
 };
 
 function node(tag, text, classes) {
@@ -108,6 +110,143 @@ function button(text, style = "ghost") {
   const element = node("button", text, `button button--${style}`);
   element.type = "button";
   return element;
+}
+
+let openMenu = null;
+let ignoreMenuScroll = false;
+
+function closeRowMenu() {
+  if (!openMenu) return;
+  openMenu.panel.hidden = true;
+  openMenu.trigger.setAttribute("aria-expanded", "false");
+  openMenu.trigger.removeAttribute("data-state");
+  openMenu = null;
+}
+
+function openRowMenu(trigger, panel, { focus = false } = {}) {
+  closeRowMenu();
+  panel.hidden = false;
+  panel.style.visibility = "hidden";
+  panel.style.top = "0px";
+  panel.style.left = "0px";
+  const width = panel.offsetWidth;
+  const height = panel.offsetHeight;
+  const rect = trigger.getBoundingClientRect();
+  let top = rect.bottom + 6;
+  let left = rect.right - width;
+  if (left < 12) left = 12;
+  if (left + width > window.innerWidth - 12)
+    left = Math.max(12, window.innerWidth - 12 - width);
+  if (top + height > window.innerHeight - 12)
+    top = Math.max(12, rect.top - height - 6);
+  panel.style.top = `${top}px`;
+  panel.style.left = `${left}px`;
+  panel.style.visibility = "";
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.dataset.state = "open";
+  openMenu = { trigger, panel };
+  if (!focus) return;
+  ignoreMenuScroll = true;
+  panel.querySelector("button:not(:disabled)")?.focus();
+  setTimeout(() => {
+    ignoreMenuScroll = false;
+  }, 200);
+}
+
+function rowMenu(label, items) {
+  const wrap = node("span", undefined, "row-menu");
+  const trigger = node("button", undefined, "row-menu-trigger");
+  trigger.type = "button";
+  trigger.setAttribute("aria-label", label);
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.innerHTML =
+    '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3.5" cy="9" r="1.35" fill="currentColor"/><circle cx="9" cy="9" r="1.35" fill="currentColor"/><circle cx="14.5" cy="9" r="1.35" fill="currentColor"/></svg>';
+  const tip = node("span", label, "row-menu-tip");
+  tip.setAttribute("role", "tooltip");
+  const panel = node("div", undefined, "row-menu-panel");
+  panel.hidden = true;
+  panel.setAttribute("role", "menu");
+  panel.setAttribute("aria-label", label);
+  for (const item of items) {
+    const action = node("button", item.label, "row-menu-item");
+    action.type = "button";
+    action.setAttribute("role", "menuitem");
+    if (item.disabled) action.disabled = true;
+    action.addEventListener("click", () => {
+      closeRowMenu();
+      item.onSelect?.(trigger);
+    });
+    panel.append(action);
+  }
+  trigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (trigger.getAttribute("aria-expanded") === "true") {
+      closeRowMenu();
+      trigger.focus();
+    } else openRowMenu(trigger, panel);
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openRowMenu(trigger, panel, { focus: true });
+    }
+  });
+  panel.addEventListener("keydown", (event) => {
+    const buttons = [...panel.querySelectorAll("button:not(:disabled)")];
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next =
+        event.key === "ArrowDown"
+          ? (index + 1) % buttons.length
+          : (index - 1 + buttons.length) % buttons.length;
+      buttons[next]?.focus();
+    } else if (event.key === "Tab") closeRowMenu();
+  });
+  wrap.append(trigger, tip, panel);
+  return { wrap, trigger, panel };
+}
+
+function syncFloating(field) {
+  const control = field.querySelector("input, textarea");
+  const label = field.querySelector(".floating-field-label");
+  if (!control || !label) return;
+  const floated =
+    document.activeElement === control || String(control.value ?? "").length > 0;
+  label.dataset.floated = floated ? "true" : "false";
+  control.classList.toggle("is-floated", floated);
+}
+
+function bindFloating(field) {
+  const control = field.querySelector("input, textarea");
+  if (!control) return;
+  if (field.dataset.bound === "true") {
+    syncFloating(field);
+    return;
+  }
+  field.dataset.bound = "true";
+  const sync = () => syncFloating(field);
+  control.addEventListener("focus", sync);
+  control.addEventListener("blur", sync);
+  control.addEventListener("input", sync);
+  control.addEventListener("change", sync);
+  sync();
+}
+
+function bindFloatingFields(root = document) {
+  root.querySelectorAll(".floating-field").forEach(bindFloating);
+}
+
+function floatingControl(labelText, control) {
+  if (!control.id) control.id = `field-${Math.random().toString(36).slice(2)}`;
+  control.placeholder = " ";
+  const label = node("label", labelText, "floating-field-label");
+  label.htmlFor = control.id;
+  const field = node("div", undefined, "floating-field");
+  field.append(control, label);
+  bindFloating(field);
+  return field;
 }
 
 function option(value, label) {
@@ -291,6 +430,7 @@ function renderBatchSelect() {
 }
 
 function renderView() {
+  closeRowMenu();
   for (const view of views) el(`view-${view}`).hidden = view !== state.view;
   for (const item of navItems) {
     const active = item.dataset.view === state.view;
@@ -313,13 +453,14 @@ function setView(view) {
 
 function setBatch(batch, { show } = {}) {
   if (detailDialog.open) closeDetail();
-  for (const key of ["summary", "checks", "issues"])
+  for (const key of ["summary", "checks", "issues", "priority", "heatmap", "compare"])
     state.lookups.get(key)?.abort();
   for (const id of ["overview-metrics", "check-rows", "issue-rows"])
     el(id).removeAttribute("aria-busy");
   state.batch = batch;
   state.checkOffset = 0;
   state.issueOffset = 0;
+  state.day = null;
   if (batch) state.batches.set(batch.id, batch);
   filterForm.reset();
   el("check-store").replaceChildren(option("", "Все магазины"));
@@ -426,19 +567,19 @@ function renderOverview(summary) {
       ),
     );
     cell(row, integer.format(store.price_complaints));
-    const open = button("Смотреть проверки");
-    open.dataset.storeId = store.store_id;
-    open.setAttribute(
-      "aria-label",
-      `Смотреть проверки магазина ${store.store_id}`,
-    );
-    open.addEventListener("click", () => {
-      filterForm.reset();
-      el("check-store").value = store.store_id;
-      state.checkOffset = 0;
-      setView("checks");
-    });
-    cell(row, open);
+    const menu = rowMenu(`Действия для магазина ${store.store_id}`, [
+      {
+        label: "Смотреть проверки",
+        onSelect: () => {
+          filterForm.reset();
+          el("check-store").value = store.store_id;
+          state.checkOffset = 0;
+          setView("checks");
+        },
+      },
+    ]);
+    menu.trigger.dataset.storeId = store.store_id;
+    cell(row, menu.wrap);
     labelTableRow(row, "store-rows");
     rows.append(row);
   }
@@ -464,6 +605,10 @@ async function loadSummary() {
     store.replaceChildren(options);
     if (body.stores.some((item) => item.store_id === previous))
       store.value = previous;
+    fillPriorityStores(body.stores);
+    fillCompareSelects();
+    loadPriority();
+    loadHeatmap();
   } catch (error) {
     if (activeLookup("summary", controller)) {
       message("overview-empty", error.message);
@@ -513,17 +658,20 @@ function renderCheck(item) {
     ),
   );
   cell(row, bubble(item.status, statusNames));
-  const open = button("Открыть");
-  open.dataset.checkId = item.id;
-  open.setAttribute(
-    "aria-label",
-    `Открыть проверку ${item.product_id}, магазин ${item.store_id}`,
+  const menu = rowMenu(
+    `Действия для проверки ${item.product_id}, магазин ${item.store_id}`,
+    [
+      {
+        label: "Открыть",
+        onSelect: (trigger) => {
+          state.detailTrigger = trigger;
+          openDetail(item.id);
+        },
+      },
+    ],
   );
-  open.addEventListener("click", () => {
-    state.detailTrigger = open;
-    openDetail(item.id);
-  });
-  cell(row, open);
+  menu.trigger.dataset.checkId = item.id;
+  cell(row, menu.wrap);
   labelTableRow(row, "check-rows");
   return row;
 }
@@ -547,6 +695,8 @@ async function loadChecks({ preserve = false } = {}) {
     const value = filterForm.elements.namedItem(name)?.value.trim();
     if (value) query.set(name, value);
   }
+  if (state.day) query.set("day", state.day);
+  renderDayFilter();
 
   try {
     const { body } = await request(batchPath(`/checks?${query}`), {
@@ -562,7 +712,9 @@ async function loadChecks({ preserve = false } = {}) {
       "check-empty",
       body.items.length
         ? ""
-        : "Нет проверок, подходящих под выбранные условия.",
+        : state.day
+          ? "В этот день нет эпизодов с расхождением цен."
+          : "Нет проверок, подходящих под выбранные условия.",
     );
     pagination("check", body);
     if (el("check-count"))
@@ -808,14 +960,13 @@ function renderActions(detail) {
     return section;
   }
   const form = node("form", undefined, "detail-form");
-  const label = node("label", "Примечание");
-  label.htmlFor = "detail-note";
   const note = node("textarea");
   note.id = "detail-note";
   note.name = "note";
   note.maxLength = 1000;
   note.rows = 3;
-  note.placeholder = "Что выяснили при проверке";
+  const noteField = floatingControl("Примечание", note);
+  const hint = node("p", "Что выяснили при проверке", "field-hint");
   const error = node("p", undefined, "inline-error");
   error.id = "detail-error";
   error.setAttribute("role", "alert");
@@ -830,7 +981,7 @@ function renderActions(detail) {
     submit.dataset.status = status;
     wrapper.append(submit);
   }
-  form.append(label, note, error, wrapper);
+  form.append(noteField, hint, error, wrapper);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const status = event.submitter?.dataset.status;
@@ -853,7 +1004,7 @@ function renderDetail(detail) {
   section.append(badges);
   if (!title) section.prepend(node("h2", heading));
   detailFields(section, [
-    ["Ценник", money(detail.label_price)],
+    ["Цена по данным о ценнике", money(detail.label_price)],
     ["Касса", money(detail.cash_price)],
     ["Разница", money(detail.cash_minus_label, true)],
     ["Эпизод с", formatDate(detail.started_at)],
@@ -874,6 +1025,7 @@ function renderDetail(detail) {
   section.append(node("p", detail.recommendation, "detail-recommendation"));
   el("detail-body").replaceChildren(
     section,
+    renderTimeline(detail),
     renderActions(detail),
     renderSources(detail),
     renderHistory(detail),
@@ -1041,7 +1193,344 @@ function attachPagination(prefix, offset, loader) {
   });
 }
 
+function fillPriorityStores(stores) {
+  const select = el("priority-store");
+  if (!select) return;
+  const previous = state.priorityStore || select.value;
+  const options = [option("", "Выберите магазин")];
+  for (const store of stores) options.push(option(store.store_id, store.store_id));
+  select.replaceChildren(...options);
+  const chosen = stores.some((store) => store.store_id === previous)
+    ? previous
+    : (stores[0]?.store_id ?? "");
+  select.value = chosen;
+  state.priorityStore = chosen;
+}
+
+function renderPriority(item) {
+  const entry = node("li", undefined, "priority-item");
+  const main = node("div", undefined, "priority-main");
+  const delta = node("span", money(item.cash_minus_label, true), "price-delta");
+  if (String(item.cash_minus_label ?? "").startsWith("-") || Number(item.cash_minus_label) > 0)
+    delta.classList.add("price-delta--high");
+  main.append(
+    node("strong", `${item.product_id} · магазин ${item.store_id}`),
+    delta,
+    node("p", item.priority_reasons.join(" · "), "priority-reasons"),
+    node("p", item.recommendation, "priority-action"),
+  );
+  const open = button("Открыть", "primary");
+  open.addEventListener("click", () => {
+    state.detailTrigger = open;
+    openDetail(item.id);
+  });
+  entry.append(main, open);
+  return entry;
+}
+
+async function loadPriority() {
+  const list = el("priority-list");
+  const empty = el("priority-empty");
+  if (!list || !empty) return;
+  list.replaceChildren();
+  if (!state.batch || !state.priorityStore) {
+    empty.hidden = false;
+    empty.textContent = state.batch
+      ? "Выберите магазин, чтобы увидеть очередь."
+      : "Загрузите данные, чтобы увидеть очередь.";
+    return;
+  }
+  empty.hidden = false;
+  empty.textContent = "Загружаем очередь…";
+  const controller = startLookup("priority");
+  try {
+    const query = new URLSearchParams({ store_id: state.priorityStore });
+    const { body } = await request(batchPath(`/priority?${query}`), {
+      signal: controller.signal,
+    });
+    if (!activeLookup("priority", controller)) return;
+    if (!body.length) {
+      empty.hidden = false;
+      empty.textContent = "Нет актуальных незакрытых проверок для этого магазина.";
+      return;
+    }
+    empty.hidden = true;
+    list.replaceChildren(...body.map(renderPriority));
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (activeLookup("priority", controller)) {
+      empty.hidden = false;
+      empty.textContent = error.message;
+    }
+  }
+}
+
+function heatLevel(count) {
+  if (count === null || count === undefined) return "empty";
+  if (count === 0) return "zero";
+  if (count <= 2) return "low";
+  if (count <= 5) return "mid";
+  return "high";
+}
+
+function renderDayFilter() {
+  const banner = el("day-filter");
+  if (!banner) return;
+  banner.replaceChildren();
+  if (!state.day) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  banner.append(
+    `День ${state.day}. В списке эпизоды с расхождением цен, которые действовали в этот день, в том числе начавшиеся раньше. `,
+  );
+  const clear = button("Сбросить день", "secondary");
+  clear.addEventListener("click", () => {
+    state.day = null;
+    state.checkOffset = 0;
+    loadChecks();
+  });
+  banner.append(clear);
+}
+
+function openHeatCell(storeId, day) {
+  filterForm.reset();
+  state.day = day;
+  state.checkOffset = 0;
+  const store = el("check-store");
+  if (![...store.options].some((item) => item.value === storeId))
+    store.append(option(storeId, storeId));
+  store.value = storeId;
+  renderDayFilter();
+  setView("checks");
+}
+
+function renderHeatmap(body) {
+  const board = el("heatmap");
+  const empty = el("heatmap-empty");
+  board.replaceChildren();
+  if (!body.days.length || !body.rows.length) {
+    empty.hidden = false;
+    empty.textContent = "Для этой загрузки нет дней с наблюдениями.";
+    return;
+  }
+  empty.hidden = true;
+  const table = node("table", undefined, "heat-table");
+  const head = node("tr");
+  head.append(node("th", "Магазин"));
+  for (const day of body.days) {
+    const heading = node("th", day.slice(8) + "." + day.slice(5, 7));
+    heading.title = day;
+    head.append(heading);
+  }
+  const thead = node("thead");
+  thead.append(head);
+  const tbody = node("tbody");
+  for (const row of body.rows) {
+    const line = node("tr");
+    const store = node("th", row.store_id);
+    store.scope = "row";
+    line.append(store);
+    for (const cell of row.cells) {
+      const holder = node("td");
+      const level = heatLevel(cell.count);
+      const caption = cell.count === null ? "—" : String(cell.count);
+      const control = node("button", caption, `heat-cell heat-cell--${level}`);
+      control.type = "button";
+      if (cell.count === null) control.disabled = true;
+      control.setAttribute(
+        "aria-label",
+        cell.count === null
+          ? `Магазин ${row.store_id}, ${cell.day}: нет данных`
+          : `Магазин ${row.store_id}, ${cell.day}: ${cell.count} товаров с расхождением`,
+      );
+      if (cell.count !== null)
+        control.addEventListener("click", () => openHeatCell(row.store_id, cell.day));
+      holder.append(control);
+      line.append(holder);
+    }
+    tbody.append(line);
+  }
+  table.append(thead, tbody);
+  board.append(table);
+}
+
+async function loadHeatmap() {
+  const empty = el("heatmap-empty");
+  const board = el("heatmap");
+  if (!empty || !board) return;
+  board.replaceChildren();
+  if (!state.batch) {
+    empty.hidden = false;
+    empty.textContent = "Загрузите данные, чтобы увидеть карту.";
+    return;
+  }
+  empty.hidden = false;
+  empty.textContent = "Загружаем карту…";
+  const controller = startLookup("heatmap");
+  try {
+    const { body } = await request(batchPath("/heatmap"), { signal: controller.signal });
+    if (!activeLookup("heatmap", controller)) return;
+    renderHeatmap(body);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (activeLookup("heatmap", controller)) {
+      empty.hidden = false;
+      empty.textContent = error.message;
+    }
+  }
+}
+
+function fillCompareSelects() {
+  const previousSelect = el("compare-previous");
+  const currentSelect = el("compare-current");
+  if (!previousSelect || !currentSelect) return;
+  const batches = state.latestBatches
+    .map((id) => state.batches.get(id))
+    .filter(Boolean);
+  if (state.batch && !batches.some((batch) => batch.id === state.batch.id))
+    batches.unshift(state.batch);
+  const savedPrevious = previousSelect.value;
+  const savedCurrent = currentSelect.value;
+  const choices = batches.length
+    ? batches.map((batch) =>
+        option(
+          batch.id,
+          `${formatDate(batch.as_of, batch.timezone)} · ${batch.id.slice(0, 6)}`,
+        ),
+      )
+    : [option("", "Нет загрузок")];
+  previousSelect.replaceChildren(...choices.map((item) => item.cloneNode(true)));
+  currentSelect.replaceChildren(...choices);
+  const pick = (select, saved, fallback) => {
+    if ([...select.options].some((item) => item.value === saved && saved))
+      select.value = saved;
+    else if (fallback) select.value = fallback;
+  };
+  pick(previousSelect, savedPrevious, batches[1]?.id ?? batches[0]?.id ?? "");
+  pick(currentSelect, savedCurrent, state.batch?.id ?? batches[0]?.id ?? "");
+  previousSelect.disabled = batches.length === 0;
+  currentSelect.disabled = batches.length === 0;
+}
+
+const compareNames = {
+  appeared: "Появились",
+  repeating: "Повторяются",
+  aligned: "Цены сошлись",
+  insufficient: "Недостаточно данных",
+};
+
+function pricePair(label, cash) {
+  return `цена по данным о ценнике ${money(label)}, касса ${money(cash)}`;
+}
+
+function renderCompare(body) {
+  const result = el("compare-result");
+  result.replaceChildren();
+  for (const key of ["appeared", "repeating", "aligned", "insufficient"]) {
+    const items = body[key] ?? [];
+    const section = node("section", undefined, "compare-group");
+    section.append(node("h3", `${compareNames[key]} · ${integer.format(items.length)}`));
+    if (!items.length) {
+      section.append(node("p", "Нет позиций в этой группе.", "muted"));
+    } else {
+      const list = node("ul", undefined, "compare-list");
+      for (const item of items) {
+        const row = node("li");
+        row.append(node("strong", `${item.store_id} · ${item.product_id}`));
+        row.append(node("p", `Было: ${pricePair(item.previous_label, item.previous_cash)}`));
+        row.append(node("p", `Стало: ${pricePair(item.current_label, item.current_cash)}`));
+        if (key === "repeating" && item.previous_check_id) {
+          const status = statusNames[item.previous_status] ?? item.previous_status;
+          if (status) row.append(node("p", `Статус прошлой проверки: ${status}`, "muted"));
+          const open = button("Открыть прошлую проверку", "ghost");
+          open.addEventListener("click", () => {
+            state.detailTrigger = open;
+            openDetail(item.previous_check_id);
+          });
+          row.append(open);
+        }
+        list.append(row);
+      }
+      section.append(list);
+    }
+    result.append(section);
+  }
+}
+
+async function runCompare(event) {
+  event.preventDefault();
+  const result = el("compare-result");
+  const previous = el("compare-previous").value;
+  const current = el("compare-current").value;
+  if (!previous || !current) {
+    result.replaceChildren(node("p", "Выберите две загрузки.", "inline-error"));
+    return;
+  }
+  result.replaceChildren(node("p", "Сравниваем загрузки…", "empty-state"));
+  const controller = startLookup("compare");
+  try {
+    const query = new URLSearchParams({ previous, current });
+    const { body } = await request(`${api}/compare?${query}`, { signal: controller.signal });
+    if (!activeLookup("compare", controller)) return;
+    renderCompare(body);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (activeLookup("compare", controller))
+      result.replaceChildren(node("p", error.message, "inline-error"));
+  }
+}
+
+function renderTimeline(detail) {
+  const section = group("Хронология");
+  const events = detail.timeline ?? [];
+  if (!events.length) {
+    section.append(node("p", "На момент среза нет событий по этому магазину и товару.", "muted"));
+    return section;
+  }
+  const list = node("ol", undefined, "timeline");
+  for (const event of events) {
+    const item = node("li", undefined, `timeline-item timeline-item--${event.kind}`);
+    const when = node("time", formatDate(event.occurred_at));
+    when.dateTime = event.occurred_at;
+    item.append(when, node("strong", event.title), node("p", event.detail));
+    list.append(item);
+  }
+  section.append(list);
+  return section;
+}
+
 function bindActions() {
+  bindFloatingFields();
+  for (const form of [filterForm, uploadForm]) {
+    form.addEventListener("reset", () => {
+      setTimeout(() => bindFloatingFields(form), 0);
+    });
+  }
+  document.addEventListener("pointerdown", (event) => {
+    if (!openMenu) return;
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    if (openMenu.trigger.contains(target) || openMenu.panel.contains(target)) return;
+    closeRowMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !openMenu) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = openMenu.trigger;
+    closeRowMenu();
+    trigger.focus();
+  });
+  document.addEventListener(
+    "scroll",
+    () => {
+      if (!ignoreMenuScroll) closeRowMenu();
+    },
+    true,
+  );
+  window.addEventListener("resize", () => closeRowMenu());
   for (const item of navItems) {
     item.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1084,8 +1573,14 @@ function bindActions() {
   });
   el("check-reset")?.addEventListener("click", () => {
     filterForm.reset();
+    state.day = null;
     applyFilters();
   });
+  el("priority-store")?.addEventListener("change", () => {
+    state.priorityStore = el("priority-store").value;
+    loadPriority();
+  });
+  el("compare-form")?.addEventListener("submit", runCompare);
   attachPagination("check", "checkOffset", loadChecks);
   attachPagination("issue", "issueOffset", loadIssues);
   attachPagination("import", "importOffset", loadImportHistory);

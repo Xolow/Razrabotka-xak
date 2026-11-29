@@ -4,4 +4,7 @@
 !price_control/**
 !scripts
 !scripts/generate_data.py
+!alembic.ini
+!alembic
+!alembic/**
 **/__pycache__

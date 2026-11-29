@@ -1,5 +1,21 @@
 name: price-control
 
+x-app: &app
+  image: price-control:local
+  build: .
+
+x-app-env: &app-env
+  PRICING_DB_HOST: postgres
+  PRICING_DB_USER: price
+  PRICING_DB_PASSWORD: ${PRICING_DB_PASSWORD:-price_control_local}
+  PRICING_TIMEZONE: ${PRICING_TIMEZONE:-Europe/Moscow}
+  PRICING_STORAGE_ROOT: /data
+  PRICING_RABBITMQ_URL: amqp://price:${PRICING_DB_PASSWORD:-price_control_local}@rabbitmq:5672/
+  PRICING_ANALYSIS_TARGET: analysis:50051
+  PRICING_OTEL_ENABLED: ${PRICING_OTEL_ENABLED:-0}
+  PRICING_OTEL_ENDPOINT: http://otel-collector:4317
+  PRICING_ENVIRONMENT: local
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -9,6 +25,7 @@ services:
       POSTGRES_PASSWORD: ${PRICING_DB_PASSWORD:-price_control_local}
     volumes:
       - postgres:/var/lib/postgresql/data
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U price -d price_control"]
       interval: 2s
@@ -16,23 +33,187 @@ services:
       retries: 20
     restart: unless-stopped
 
-  api:
-    build: .
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
     environment:
-      PRICING_DB_HOST: postgres
-      PRICING_DB_PASSWORD: ${PRICING_DB_PASSWORD:-price_control_local}
-      PRICING_TIMEZONE: ${PRICING_TIMEZONE:-Europe/Moscow}
-    ports:
-      - "127.0.0.1:${PRICING_PORT:-8080}:8080"
+      RABBITMQ_DEFAULT_USER: price
+      RABBITMQ_DEFAULT_PASS: ${PRICING_DB_PASSWORD:-price_control_local}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  storage-init:
+    <<: *app
+    user: "0:0"
+    command: ["python", "-m", "price_control.prepare_storage"]
+    environment:
+      PRICING_STORAGE_ROOT: /data
+    volumes:
+      - imports:/data
+    restart: "no"
+
+  migrate:
+    <<: *app
+    command: ["python", "-m", "price_control.migrate"]
+    environment:
+      <<: *app-env
+    volumes:
+      - imports:/data
     depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+    volumes:
+      - imports:/data
+    networks: [edge, data, obs]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=3)"]
       interval: 4s
       timeout: 4s
-      retries: 15
+      retries: 20
     restart: unless-stopped
+
+  analysis:
+    <<: *app
+    user: "10002:10002"
+    command: ["python", "-m", "price_control.analysis_server"]
+    environment:
+      PRICING_STORAGE_ROOT: /data
+      PRICING_GRPC_PORT: "50051"
+      PRICING_OTEL_ENABLED: ${PRICING_OTEL_ENABLED:-0}
+      PRICING_OTEL_ENDPOINT: http://otel-collector:4317
+      PRICING_ENVIRONMENT: local
+    volumes:
+      - imports:/data
+    networks: [calc, obs]
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from price_control.analysis_client import analysis_healthy; raise SystemExit(0 if analysis_healthy('127.0.0.1:50051') else 1)"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    command: ["sh", "-c", "celery -A price_control.worker:celery_app worker --loglevel=INFO -Q price_control --concurrency=${PRICING_CELERY_CONCURRENCY:-1}"]
+    environment:
+      <<: *app-env
+      PRICING_CELERY_CONCURRENCY: ${PRICING_CELERY_CONCURRENCY:-1}
+    volumes:
+      - imports:/data
+    networks: [data, calc, obs]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      analysis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys; sys.exit(0 if pathlib.Path('/tmp/ready').exists() else 1)"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  dispatcher:
+    <<: *app
+    command: ["python", "-m", "price_control.dispatcher"]
+    environment:
+      <<: *app-env
+    networks: [data, obs]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys; sys.exit(0 if pathlib.Path('/tmp/ready').exists() else 1)"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  gateway:
+    build: ./nginx
+    image: price-control-gateway:local
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${PRICING_PORT:-8080}:8080"
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health/ready"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.128.0
+    profiles: ["observability"]
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./deploy/otel-collector.yaml:/etc/otel/config.yaml:ro
+    networks: [obs]
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    profiles: ["observability"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks: [obs]
+    restart: unless-stopped
+
+networks:
+  edge:
+  data:
+  calc:
+  obs:
 
 volumes:
   postgres:
+  rabbitmq:
+  imports:

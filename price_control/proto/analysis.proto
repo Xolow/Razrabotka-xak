@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package pricecontrol.v1;
+
+// Unary calculation. Large inputs travel as versioned files, not message bodies.
+
+message ObjectRef {
+  string key = 1;
+  string sha256 = 2;
+  int64 size_bytes = 3;
+  string schema_version = 4;
+}
+
+message AnalyzeBatchRequest {
+  string job_id = 1;
+  string run_id = 2;
+  int32 attempt = 3;
+  string input_schema_version = 4;
+  ObjectRef input = 5;
+  optional string as_of = 6;
+  int32 print_delay_minutes = 7;
+}
+
+message AnalyzeBatchResponse {
+  string job_id = 1;
+  string run_id = 2;
+  int32 attempt = 3;
+  string result_schema_version = 4;
+  ObjectRef result = 5;
+  string as_of = 6;
+  int32 check_count = 7;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+}
+
+service Analysis {
+  rpc AnalyzeBatch(AnalyzeBatchRequest) returns (AnalyzeBatchResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}

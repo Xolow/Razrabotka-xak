@@ -125,6 +125,60 @@ def test_upload_to_confirmed_check_and_excel(client):
         book.close()
 
 
+def test_timeline_priority_map_and_comparison(client):
+    store = "map-" + uuid4().hex
+    files = sample(store)
+    created = client.post(
+        "/api/v1/batches", files=files, data={"as_of": "2026-04-01T09:30:00Z"}
+    )
+    assert created.status_code == 201, created.text
+    batch_id = created.json()["id"]
+    path = f"/api/v1/batches/{batch_id}"
+    checks = client.get(path + "/checks", params={"store_id": store, "product_id": "P1"}).json()
+    item = checks["items"][0]
+
+    detail = client.get(f"/api/v1/checks/{item['id']}").json()
+    kinds = [event["kind"] for event in detail["timeline"]]
+    assert {"cash_price", "label_change", "printed", "complaint"} <= set(kinds)
+    assert "print_missing" not in kinds
+    assert any("Цена по данным о ценнике" in event["detail"] for event in detail["timeline"])
+    assert not any(
+        event["kind"] == "cash_price" and "89,99" in event["detail"] for event in detail["timeline"]
+    )
+    assert item["cash_minus_label"] == "10.00"
+
+    priority = client.get(path + "/priority", params={"store_id": store}).json()
+    assert [row["id"] for row in priority] == [item["id"]]
+
+    heatmap = client.get(path + "/heatmap").json()
+    cell = next(
+        cell
+        for row in heatmap["rows"]
+        if row["store_id"] == store
+        for cell in row["cells"]
+        if cell["day"] == "2026-04-01"
+    )
+    assert cell["count"] == 1
+    listed = client.get(path + "/checks", params={"store_id": store, "day": "2026-04-01"}).json()
+    assert any(row["id"] == item["id"] for row in listed["items"])
+
+    later = client.post("/api/v1/batches", files=files, data={"as_of": "2026-04-01T11:00:00Z"})
+    assert later.status_code == 201, later.text
+    compared = client.get(
+        "/api/v1/compare", params={"previous": batch_id, "current": later.json()["id"]}
+    ).json()
+    aligned = [
+        row
+        for row in compared["aligned"]
+        if row["store_id"] == store and row["product_id"] == "P1"
+    ]
+    assert len(aligned) == 1
+    assert aligned[0]["previous_check_id"] == item["id"]
+    assert aligned[0]["current_label"] == "89.99"
+    assert aligned[0]["current_cash"] == "89.99"
+    assert client.get(f"/api/v1/checks/{item['id']}").json()["status"] == "open"
+
+
 def test_rejects_invalid_structure_and_timestamp(client):
     files = sample("test-" + uuid4().hex)
     files["labels"] = ("labels.csv", b"wrong,headers\na,b\n")
@@ -135,3 +189,61 @@ def test_rejects_invalid_structure_and_timestamp(client):
         "/api/v1/batches", files=sample("x"), data={"as_of": "2026-04-01T09:30:00"}
     )
     assert invalid_cutoff.status_code == 422
+
+
+def wait_job(client, job_id, timeout=40):
+    import time
+
+    deadline = time.time() + timeout
+    body = None
+    while time.time() < deadline:
+        response = client.get(f"/api/v1/import-jobs/{job_id}")
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        body = response.json()
+        if body["status"] in {"succeeded", "failed"}:
+            return body
+        time.sleep(0.4)
+    raise AssertionError(body)
+
+
+def test_async_import_matches_sync_batch(client):
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 200
+    assert "/api/v1/import-jobs" in schema.json()["paths"]
+    store = "job-" + uuid4().hex
+    files = sample(store)
+    data = {"as_of": "2026-04-01T09:30:00Z", "print_delay_minutes": "120"}
+    created = client.post("/api/v1/import-jobs", files=files, data=data)
+    assert created.status_code == 202, created.text
+    assert created.headers["location"].endswith(f"/import-jobs/{created.json()['job_id']}")
+    job = wait_job(client, created.json()["job_id"])
+    assert job["status"] == "succeeded"
+    assert job["batch_id"]
+    sync = client.post("/api/v1/batches", files=files, data=data)
+    assert sync.status_code == 200, sync.text
+    assert sync.json()["id"] == job["batch_id"]
+    replay = client.post("/api/v1/import-jobs", files=files, data=data)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["job_id"] == created.json()["job_id"]
+    missing = client.get(f"/api/v1/import-jobs/{uuid4()}")
+    assert missing.status_code == 404
+
+
+def test_async_import_rejects_bad_files_without_a_batch(client):
+    files = sample("bad-" + uuid4().hex)
+    files["labels"] = ("labels.txt", files["labels"][1])
+    rejected = client.post("/api/v1/import-jobs", files=files)
+    assert rejected.status_code == 422
+    files["labels"] = ("labels.csv", b"wrong,headers\n")
+    accepted = client.post("/api/v1/import-jobs", files=files)
+    assert accepted.status_code == 202, accepted.text
+    failed = wait_job(client, accepted.json()["job_id"])
+    assert failed["status"] == "failed"
+    assert failed["batch_id"] is None
+    assert failed["error"]["code"] == "invalid_input"
+    assert "ценник" in failed["error"]["message"]
+    huge = sample("huge-" + uuid4().hex)
+    huge["labels"] = ("labels.csv", b"x" * (20 * 1024 * 1024 + 1))
+    oversized = client.post("/api/v1/import-jobs", files=huge)
+    assert oversized.status_code == 413

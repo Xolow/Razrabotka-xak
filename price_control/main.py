@@ -1,7 +1,7 @@
-import os
+import mimetypes
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -22,29 +22,40 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime
-from sqlalchemy import URL, select, text
+from sqlalchemy import String, cast, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from . import service
 from .demo import router as demo_router
 from .export import workbook
+from .files import Storage, storage_writable
 from .inputs import MAX_BYTES, InputError
+from .jobs import JobRejected, accept_import, job_result, list_jobs, read_job
+from .observability import current_context, instrument_app, instrument_engine, setup_telemetry
 from .schemas import (
     BatchResult,
     CheckDetail,
     CheckResult,
     CheckStatus,
+    CompareResult,
+    Heatmap,
     ImportIssueResult,
+    ImportJobResult,
     Page,
+    PriorityCheck,
     Risk,
     StatusUpdate,
     Summary,
 )
+from .settings import database_url as configured_database_url
+from .settings import storage_root, timezone_name
 from .storage import Batch, Check, Database, ImportIssue
 
+mimetypes.add_type("font/woff2", ".woff2")
+
+WEB_ROOT = Path(__file__).resolve().parent / "web"
 SOURCE_TYPES = Literal["labels", "cash_prices", "complaints"]
-WEB_ROOT = Path(__file__).with_name("web")
 Offset = Annotated[int, Query(ge=0)]
 Limit = Annotated[int, Query(ge=1, le=200)]
 
@@ -178,6 +189,7 @@ async def check_list(
     risk: Risk | None = None,
     status: CheckStatus | None = None,
     current: bool | None = None,
+    day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
     offset: Offset = 0,
     limit: Limit = 50,
 ):
@@ -194,6 +206,14 @@ async def check_list(
         statement = statement.where(
             Check.ended_at.is_(None) if current else Check.ended_at.is_not(None)
         )
+    if day is not None:
+        zone = ZoneInfo(batch.timezone)
+        start = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), time.min, tzinfo=zone)
+        statement = statement.where(
+            Check.started_at < start + timedelta(days=1),
+            or_(Check.ended_at.is_(None), Check.ended_at > start),
+            cast(Check.reason_codes, String).contains("price_difference"),
+        )
     items = await session.scalars(
         statement.order_by(*service.ordered_checks()).offset(offset).limit(limit)
     )
@@ -203,6 +223,33 @@ async def check_list(
         "offset": offset,
         "limit": limit,
     }
+
+
+@batches.get("/{batch_id}/priority", response_model=list[PriorityCheck])
+async def priority(
+    batch: BatchDependency,
+    session: Session,
+    store_id: Annotated[str, Query(min_length=1, max_length=255)],
+):
+    return await service.priority_queue(session, batch, store_id)
+
+
+@batches.get("/{batch_id}/heatmap", response_model=Heatmap)
+async def heatmap(batch: BatchDependency, session: Session):
+    return await service.risk_heatmap(session, batch)
+
+
+@router.get("/compare", response_model=CompareResult)
+async def compare(
+    session: Session,
+    previous_id: Annotated[UUID, Query(alias="previous")],
+    current_id: Annotated[UUID, Query(alias="current")],
+):
+    previous = await session.get(Batch, previous_id)
+    current = await session.get(Batch, current_id)
+    if previous is None or current is None:
+        raise HTTPException(404, "Загрузка не найдена")
+    return await service.compare_batches(session, previous, current)
 
 
 @batches.get("/{batch_id}/summary", response_model=Summary)
@@ -258,6 +305,82 @@ async def update_status(check_id: UUID, update: StatusUpdate, session: Session):
     return result
 
 
+def _cutoff(value: str | None) -> datetime | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise HTTPException(422, "Дата среза должна быть в формате ISO-8601") from error
+    if parsed.utcoffset() is None:
+        raise HTTPException(422, "Дата среза должна включать смещение часового пояса")
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError as error:
+        raise HTTPException(422, "Дата среза вне допустимого диапазона UTC") from error
+
+
+@router.post("/import-jobs", response_model=ImportJobResult, status_code=202, tags=["Импорт"])
+async def create_import_job(
+    request: Request,
+    response: Response,
+    session: Session,
+    labels: Annotated[UploadFile, File(description="Таблица ценников")],
+    cash_prices: Annotated[UploadFile, File(description="Таблица кассовых цен")],
+    complaints: Annotated[UploadFile, File(description="Таблица обращений")],
+    as_of: Annotated[str | None, Form()] = None,
+    print_delay_minutes: Annotated[int, Form(ge=0, le=10080)] = 120,
+):
+    """Принять три файла и поставить фоновое задание. Повтор отдаёт то же задание."""
+    uploads = {"labels": labels, "cash_prices": cash_prices, "complaints": complaints}
+    sources = {}
+    try:
+        for kind, upload_file in uploads.items():
+            name = Path(upload_file.filename or kind).name
+            if Path(name).suffix.lower() not in {".csv", ".xlsx"}:
+                raise HTTPException(422, "Допустимы только файлы CSV и XLSX")
+            data = await upload_file.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise HTTPException(413, f"Файл {kind} превышает допустимый объём")
+            sources[kind] = (name, data)
+    finally:
+        for upload_file in uploads.values():
+            await upload_file.close()
+    try:
+        job, status = await accept_import(
+            session,
+            request.app.state.storage,
+            sources=sources,
+            timezone=request.app.state.timezone,
+            as_of=_cutoff(as_of),
+            print_delay_minutes=print_delay_minutes,
+            trace_context=current_context(),
+        )
+    except JobRejected as error:
+        raise HTTPException(error.status_code, error.detail) from error
+    response.status_code = status
+    response.headers["Location"] = f"/api/v1/import-jobs/{job.id}"
+    response.headers["Cache-Control"] = "no-store"
+    return job_result(job)
+
+
+@router.get("/import-jobs", response_model=Page[ImportJobResult], tags=["Импорт"])
+async def import_job_list(
+    response: Response, session: Session, offset: Offset = 0, limit: Limit = 50
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await list_jobs(session, offset, limit)
+
+
+@router.get("/import-jobs/{job_id}", response_model=ImportJobResult, tags=["Импорт"])
+async def import_job(job_id: UUID, response: Response, session: Session):
+    response.headers["Cache-Control"] = "no-store"
+    job = await read_job(session, job_id)
+    if job is None:
+        raise HTTPException(404, "Задание не найдено")
+    return job_result(job)
+
+
 router.include_router(batches)
 router.include_router(checks)
 
@@ -265,24 +388,15 @@ router.include_router(checks)
 def create_app(database_url: str | None = None, timezone: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        resolved_zone = timezone or os.getenv("PRICING_TIMEZONE", "Europe/Moscow")
+        resolved_zone = timezone or timezone_name()
         ZoneInfo(resolved_zone)
-        database = Database(
-            database_url
-            or os.getenv("PRICING_DATABASE_URL")
-            or URL.create(
-                "postgresql+asyncpg",
-                username="price",
-                password=os.getenv("PRICING_DB_PASSWORD", "price_control_local"),
-                host=os.getenv("PRICING_DB_HOST", "127.0.0.1"),
-                port=5432,
-                database="price_control",
-            )
-        )
+        setup_telemetry("price-control-api")
+        database = Database(database_url or configured_database_url())
         app.state.database = database
         app.state.timezone = resolved_zone
+        app.state.storage = Storage(storage_root())
+        instrument_engine(database.engine)
         try:
-            await database.create_schema()
             yield
         finally:
             await database.close()
@@ -290,11 +404,13 @@ def create_app(database_url: str | None = None, timezone: str | None = None) -> 
     app = FastAPI(
         title="Контроль расхождений цен",
         description="Загрузка ценников, кассовых цен и обращений. Оценка риска и задания на проверку.",
-        version="1.0.0",
+        version="1.1.0",
         lifespan=lifespan,
+        redirect_slashes=False,
     )
     app.include_router(router)
     app.include_router(demo_router)
+    instrument_app(app)
     app.mount("/assets", StaticFiles(directory=WEB_ROOT), name="assets")
 
     @app.get("/", include_in_schema=False)
@@ -307,7 +423,12 @@ def create_app(database_url: str | None = None, timezone: str | None = None) -> 
 
     @app.get("/health/ready", tags=["Сервис"])
     async def ready(session: Session):
-        await session.execute(text("SELECT 1"))
+        try:
+            version = await session.scalar(text("SELECT version_num FROM alembic_version"))
+        except Exception as error:
+            raise HTTPException(503, "Сервис не готов") from error
+        if not version or not storage_writable(storage_root()):
+            raise HTTPException(503, "Сервис не готов")
         return {"status": "ready"}
 
     return app

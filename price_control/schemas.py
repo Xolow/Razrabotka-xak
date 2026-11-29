@@ -74,14 +74,77 @@ class AuditEvent(Record):
     note: str | None
 
 
+class TimelineEvent(BaseModel):
+    occurred_at: datetime
+    kind: str
+    title: str
+    detail: str
+
+
 class CheckDetail(CheckResult):
     inputs: dict[str, list[dict]]
     history: list[AuditEvent]
+    timeline: list[TimelineEvent] = Field(default_factory=list)
+
+
+class PriorityCheck(CheckResult):
+    priority_reasons: list[str]
+
+
+class HeatCell(BaseModel):
+    day: str
+    count: int | None
+
+
+class HeatRow(BaseModel):
+    store_id: str
+    cells: list[HeatCell]
+
+
+class Heatmap(BaseModel):
+    days: list[str]
+    rows: list[HeatRow]
+
+
+class CompareItem(BaseModel):
+    store_id: str
+    product_id: str
+    previous_label: Decimal | None = None
+    previous_cash: Decimal | None = None
+    current_label: Decimal | None = None
+    current_cash: Decimal | None = None
+    previous_check_id: UUID | None = None
+    previous_status: str | None = None
+
+
+class CompareResult(BaseModel):
+    previous_batch_id: UUID
+    current_batch_id: UUID
+    appeared: list[CompareItem]
+    repeating: list[CompareItem]
+    aligned: list[CompareItem]
+    insufficient: list[CompareItem]
 
 
 class StatusUpdate(BaseModel):
     status: Literal["confirmed", "dismissed", "resolved"]
     note: str | None = Field(default=None, max_length=1000)
+
+
+class JobError(BaseModel):
+    code: str
+    message: str
+
+
+class ImportJobResult(BaseModel):
+    job_id: UUID
+    status: Literal["queued", "running", "succeeded", "failed"]
+    phase: Literal["queued", "parsing", "analyzing", "saving", "completed"]
+    attempt: int
+    batch_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+    error: JobError | None
 
 
 class Measures(BaseModel):
@@ -96,6 +159,13 @@ class Measures(BaseModel):
     comparable_promo_positions: int
     promo_positions_with_discrepancies: int
     promo_discrepancy_share: float | None
+    price_difference_episodes: int = 0
+    price_difference_pairs: int = 0
+    price_confirmed_numerator: int = 0
+    price_confirmed_denominator: int = 0
+    price_confirmed_share: float | None = None
+    price_resolved_checks: int = 0
+    price_average_resolution_minutes: float | None = None
 
 
 class StoreMeasures(Measures):

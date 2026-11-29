@@ -33,6 +33,7 @@ function statusUpdate(page) {
 test("демоданные, загрузка, карточка проверки, история и выгрузка Excel", async ({
   page,
 }) => {
+  test.setTimeout(120_000);
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
 
@@ -50,9 +51,10 @@ test("демоданные, загрузка, карточка проверки,
   await expect(page.locator("#batch-select")).toHaveValue(demo.id);
   await expect(page.locator("#store-rows tr")).toHaveCount(3);
   await expect(page.locator("#overview-metrics")).toContainText(/расхождени/i);
-  const storeLink = page.locator("#store-rows [data-store-id]").first();
-  const demoStore = await storeLink.getAttribute("data-store-id");
-  await storeLink.click();
+  const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
+  const demoStore = await storeTrigger.getAttribute("data-store-id");
+  await storeTrigger.click();
+  await page.getByRole("menuitem", { name: "Смотреть проверки" }).click();
   await expect(page.locator("#check-store")).toHaveValue(demoStore);
   await expect(
     page.locator("#check-rows [data-check-id]").first(),
@@ -85,11 +87,23 @@ test("демоданные, загрузка, карточка проверки,
         `C-42,${store},P-42,2026-04-01T08:00:00Z,<em>Скидка отсутствует</em>\n`,
     ),
   );
-  const batchRequest = uploaded(page, "/api/v1/batches");
+  const jobRequest = uploaded(page, "/api/v1/import-jobs");
   await page.locator("#upload-form button[type=submit]").click();
-  const batchResponse = await batchRequest;
-  expect(batchResponse.status()).toBe(201);
-  const batch = await batchResponse.json();
+  const jobResponse = await jobRequest;
+  expect([200, 202]).toContain(jobResponse.status());
+  const job = await jobResponse.json();
+  await expect
+    .poll(async () => {
+      const state = await page.request.get(`/api/v1/import-jobs/${job.job_id}`);
+      return (await state.json()).status;
+    })
+    .toBe("succeeded");
+  const finished = await (
+    await page.request.get(`/api/v1/import-jobs/${job.job_id}`)
+  ).json();
+  const batch = await (
+    await page.request.get(`/api/v1/batches/${finished.batch_id}`)
+  ).json();
   await expect(page.locator("#batch-select")).toHaveValue(batch.id);
 
   await nav(page, "imports").click();
@@ -108,7 +122,8 @@ test("демоданные, загрузка, карточка проверки,
   await page.locator("#check-filters button[type=submit]").click();
   const row = page.locator("#check-rows tr").filter({ hasText: "P-42" });
   await expect(row).toHaveCount(1);
-  await row.getByRole("button").click();
+  await row.locator(".row-menu-trigger").click();
+  await page.getByRole("menuitem", { name: "Открыть" }).click();
 
   const details = page.locator("#detail-dialog");
   await expect(details).toBeVisible();
@@ -148,19 +163,20 @@ test("интерфейс открывается на узком экране б�
   const demoRequest = uploaded(page, "/api/v1/demo");
   await page.locator("#demo-button").click();
   expect((await demoRequest).ok()).toBe(true);
-  const storeLink = page.locator("#store-rows [data-store-id]").first();
-  await expect(storeLink).toBeVisible();
+  const storeTrigger = page.locator("#store-rows .row-menu-trigger").first();
+  await expect(storeTrigger).toBeVisible();
   expect(
-    await storeLink.boundingBox().then((box) => box.x + box.width),
+    await storeTrigger.boundingBox().then((box) => box.x + box.width),
   ).toBeLessThanOrEqual(390);
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await storeLink.click();
-  const checkLink = page.locator("#check-rows [data-check-id]").first();
-  await expect(checkLink).toBeVisible();
+  await storeTrigger.click();
+  await page.getByRole("menuitem", { name: "Смотреть проверки" }).click();
+  const checkTrigger = page.locator("#check-rows .row-menu-trigger").first();
+  await expect(checkTrigger).toBeVisible();
   expect(
-    await checkLink.boundingBox().then((box) => box.x + box.width),
+    await checkTrigger.boundingBox().then((box) => box.x + box.width),
   ).toBeLessThanOrEqual(390);
 
   await nav(page, "imports").click();

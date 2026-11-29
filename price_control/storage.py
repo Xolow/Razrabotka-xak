@@ -122,6 +122,71 @@ class CheckEvent(Base):
     note: Mapped[str | None] = mapped_column(Text)
 
 
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    fingerprint: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_id: Mapped[UUID | None] = mapped_column(Uuid)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("price_batches.id"), index=True)
+    delivery_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    print_delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(128), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_message: Mapped[str | None] = mapped_column(String(500))
+    manifest: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    trace_context: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')",
+            name="ck_import_job_status",
+        ),
+        CheckConstraint(
+            "phase IN ('queued', 'parsing', 'analyzing', 'saving', 'completed')",
+            name="ck_import_job_phase",
+        ),
+        CheckConstraint("attempt >= 0", name="ck_import_job_attempt"),
+        CheckConstraint(
+            "status <> 'succeeded' OR batch_id IS NOT NULL",
+            name="ck_import_job_success",
+        ),
+        CheckConstraint(
+            "status <> 'running' OR (run_id IS NOT NULL AND lease_until IS NOT NULL)",
+            name="ck_import_job_running",
+        ),
+        Index("ix_import_job_created", "created_at", "id"),
+        Index("ix_import_job_lease", "status", "lease_until"),
+        Index("ix_import_job_ready", "status", "next_run_at"),
+    )
+
+
+class ImportOutbox(Base):
+    __tablename__ = "import_outbox"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("import_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("job_id", "generation", name="uq_outbox_generation"),
+        Index("ix_outbox_pending", "published_at", "lease_until"),
+    )
+
+
 class Database:
     def __init__(self, url: str | URL):
         self.engine = create_async_engine(url)
